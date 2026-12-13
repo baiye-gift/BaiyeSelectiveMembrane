@@ -94,6 +94,11 @@ def verify(name,door):
         # Inspect real symbol frame references, BILD bboxes and ANIM matrices.
         # Kanimal already doubles source coordinates; native scale is .005.
         for frame in native[anim.attrib['name']][1]:
+            visible_symbols={hashes.get(element[0],'') for element in frame}
+            required={'flow_forward','flow_reverse','flow_hollow_forward','flow_hollow_reverse','state_pause'} | {f'state_drain_{i}' for i in range(4)}
+            if anim.attrib['name']=='place':
+                check(required.isdisjoint(visible_symbols),'placement shows overlapping live markers')
+            else: check(required.issubset(visible_symbols),'missing direction/pause/drain state layers in '+anim.attrib['name'])
             check(any(hashes.get(p[0],'').startswith('film_') for p in frame),'exported film layer absent')
             frame_bounds=[]
             for element in frame:
@@ -125,9 +130,17 @@ def verify(name,door):
         check(all('tile_'+str(i) in clips for i in range(16)),'incomplete adjacency set')
         for mask in range(16):
             names={t.attrib['name'] for t in clips['tile_'+str(mask)].findall('timeline')}
+            for tl in clips['tile_'+str(mask)].findall('timeline'):
+                symbol=tl.attrib['name']
+                if not symbol.startswith('frame_'):continue
+                row,col=map(int,symbol[-2:])
+                shared=(col==0 and mask&1) or (col==2 and mask&2) or (row==0 and mask&8) or (row==2 and mask&4)
+                file=files[tl.find('key/object').attrib['file']]
+                check(Path(file['name']).stem==symbol+('_1' if shared else '_0'),'wrong shared rail '+symbol)
             for bit,s in [(1,'west'),(2,'east'),(4,'south'),(8,'north')]:check(('bus_'+s in names)==bool(mask&bit),'coupler side mismatch')
 
 for name,door in [('baiye_membrane_tile',False),('baiye_membrane_door',True)]:verify(name,door)
-hardware=Image.open(ROOT/'art/source/hardware-sheet.png')
-check(hardware.getpixel((450,250))[3]==0 and hardware.getpixel((1100,500))[3]==0,'hardware aperture filled')
+for name,height in [('tile',256),('door',512)]:
+    hardware=Image.open(ROOT/'art/source/enamel'/(name+'.png'))
+    check(hardware.size==(256,height) and hardware.getpixel((128,height//2))[3]==0,'hardware aperture filled')
 print(f'PASS {passed} asset assertions: native frame references/transformed geometry/film atlas alpha, 16 tile joins, 6-frame transitions, continuous membrane, icons and bounded atlases (no Unity rendering)')

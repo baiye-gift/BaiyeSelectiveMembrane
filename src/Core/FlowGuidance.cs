@@ -22,33 +22,17 @@ namespace Baiye.SelectiveMembrane.Core
         public static string Waiting(TransferLedger stock, BuildingState state, CellSample a, CellSample b, int world, Func<int, CellSample> read)
         {
             if (!a.Valid || !b.Valid || a.World != world || b.World != world) return "输运端点超出当前世界";
-            if (!stock.Empty)
-            {
-                var exit = read(stock.Target);
-                if (!exit.Valid || exit.World != world || exit.Solid) return "缓存出口被挡；等待出口恢复";
-                if (!exit.Accepts(stock.Element)) return "缓存出口是其他介质；等待兼容出口";
-                if (TransferPolicy.Headroom(state.Applied, exit, stock.Phase) <= 0) return "出口达到目标上限；可在更多设置调整";
-                return "缓存等待投递";
-            }
-            if (a.Solid || b.Solid) return "输运轴被实体阻挡；检查轴向和两侧格子";
+            if (!stock.Empty) return "两侧暂时无法接收，已保留物质";
             var cfg = state.Applied;
-            var from = cfg.Active ? (cfg.Direction == 1 ? a : b) : (a.Mass > b.Mass ? a : b);
-            var to = from.Cell == a.Cell ? b : a;
-            if (from.Vacuum || from.Mass <= 0) return "入口没有可输运介质";
-            if (!cfg.Allowed.Contains(from.Element)) return "入口介质未被允许；请选择介质";
-            if (!cfg.Active && !to.Accepts(from.Element)) return "对侧是其他介质；被动模式等待兼容出口";
-            if (!cfg.Active && from.Phase == MediumPhase.Liquid && to.Y > from.Y) return "被动模式不能向上输液；切换主动模式";
-            if (to.Accepts(from.Element) && TransferPolicy.Headroom(cfg, to, from.Phase) <= 0) return "出口达到目标上限；可在更多设置调整";
-            return !cfg.Active ? "两侧已平衡；等待质量差" : "等待可用输运条件";
-        }
-    }
-    public static class SettingsCommands
-    {
-        public static bool Quick(BuildingState state, IEnumerable<TransferLedger> units, Action<MembraneSettings> change)
-        {
-            if (state.Pending != null || state.Demolishing) return false;
-            var next = state.Applied.Clone(); change(next);
-            return state.Request(next, units);
+            var from = a.Mass > b.Mass ? a : b;
+            var to = a.Mass > b.Mass ? b : a;
+            if (from.Vacuum || from.Mass <= 0) return "等待气体或液体";
+            if (!to.Accepts(from.Element)) return "两侧物质不同，等待同种物质或真空";
+            if (!cfg.Allows(from.Element)) return "当前物质被拦截";
+            if (a.Mass == b.Mass) return "两侧已平衡";
+            if (!cfg.Permits(from.Cell == a.Cell ? 1 : -1)) return "单向限制，等待顺向压差";
+            if (from.Phase == MediumPhase.Liquid && to.Y > from.Y) return "液体不会自然向上流动";
+            return "等待流动";
         }
     }
 }

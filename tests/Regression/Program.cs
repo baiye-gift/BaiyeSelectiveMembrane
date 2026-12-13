@@ -15,7 +15,7 @@ class Program
         var b = new TransferLedger(); var id = b.BeginIntake(element, phase, mass, 10, 12, 1); b.AcceptIntake(id, mass, 300, 1, germs); return b;
     }
     static CellSample Cell(int cell, double mass, string element = "Hydrogen", MediumPhase phase = MediumPhase.Gas, int y = 1, int world = 0, bool solid = false) => new CellSample { Cell = cell, Mass = mass, Element = element, Phase = phase, Y = y, World = world, Valid = true, Solid = solid };
-    static BuildingState Settings(bool active = false) { var state = new BuildingState(); state.Applied.Active = active; state.Applied.Allowed.UnionWith(new[] { "Hydrogen", "Water" }); return state; }
+    static BuildingState Settings() { var state = new BuildingState(); state.Applied.Allowed.UnionWith(new[] { "Hydrogen", "Water" }); return state; }
     static WorkPlan Plan(TransferLedger stock, BuildingState state, CellSample a, CellSample b) => TransferPolicy.Plan(stock, state, a, b, .2, id => id == a.Cell ? a : b);
     static void Main()
     {
@@ -78,7 +78,7 @@ class Program
         });
         Test("gas and liquid use independent locked capacities", () => { Check(Stock(1, "Water", MediumPhase.Liquid).Capacity == 2 && Stock().Capacity == .5, "capacity wrong"); });
         Test("passive flow caps at half the available difference", () => {
-            var p = Plan(new TransferLedger(), Settings(), Cell(10, .06), Cell(12, .04)); Near(p.Intake, .01, "equalization overshot"); Check(p.Watts == 0, "passive charged");
+            var p = Plan(new TransferLedger(), Settings(), Cell(10, .06), Cell(12, .04)); Near(p.Intake, .01, "equalization overshot");
         });
         Test("passive flow cannot treat foreign trace gas as vacuum", () => {
             Check(!Plan(new TransferLedger(), Settings(), Cell(10, 1), Cell(12, 1e-12, "Oxygen")).HasWork, "trace overwritten");
@@ -87,83 +87,18 @@ class Program
             Check(!Plan(new TransferLedger(), Settings(), Cell(10, 100, "Water", MediumPhase.Liquid, 1), Cell(12, 0, "Vacuum", y: 3)).HasWork, "free upward pumping");
         });
         Test("passive liquid can flow downward", () => {
-            var p = Plan(new TransferLedger(), Settings(), Cell(10, 100, "Water", MediumPhase.Liquid, 3), Cell(12, 0, "Vacuum", y: 1)); Near(p.Intake, 2.0 / 3 * .2, "downward flow blocked");
-        });
-        Test("active mode permits upward liquid flow with 240W demand", () => {
-            var p = Plan(new TransferLedger(), Settings(true), Cell(10, 100, "Water", MediumPhase.Liquid, 1), Cell(12, 0, "Vacuum", y: 3)); Check(p.Intake == .4 && p.Watts == 240, "active plan wrong");
-        });
-        Test("active gas prefills a blocked outlet only to gas capacity", () => {
-            var p = Plan(Stock(.5), Settings(true), Cell(10, 2), Cell(12, 20, "Water", MediumPhase.Liquid)); Check(!p.HasWork && p.Watts == 0, "full blocked cache draws power");
-            p = Plan(Stock(.2), Settings(true), Cell(10, 2), Cell(12, 20, "Water", MediumPhase.Liquid)); Check(p.Intake == .1 && p.Watts == 120 && p.Output == 0, "bounded gas prefill wrong");
-        });
-        Test("liquid source cannot change existing gas cache power", () => {
-            var p = Plan(Stock(), Settings(true), Cell(10, 20, "Water", MediumPhase.Liquid), Cell(12, 0, "Vacuum")); Check(p.Intake == 0 && p.Output > 0 && p.Watts == 120, "phase switched under stock");
+            var p = Plan(new TransferLedger(), Settings(), Cell(10, 100, "Water", MediumPhase.Liquid, 3), Cell(12, 0, "Vacuum", y: 1)); Near(p.Intake, 2.0, "downward flow blocked");
         });
         Test("foreign media on both sides retain stock at zero demand", () => {
-            var b = Stock(); var p = Plan(b, Settings(true), Cell(10, 20, "Water", MediumPhase.Liquid), Cell(12, 20, "Water", MediumPhase.Liquid)); Check(!p.HasWork && b.Mass == .2, "blocked stock changed");
+            var b = Stock(); var p = Plan(b, Settings(), Cell(10, 20, "Water", MediumPhase.Liquid), Cell(12, 20, "Water", MediumPhase.Liquid)); Check(!p.HasWork && b.Mass == .2, "blocked stock changed");
         });
         Test("world boundaries and solid recipients never transfer", () => {
-            Check(!Plan(new TransferLedger(), Settings(true), Cell(10, 1), Cell(12, 0, "Vacuum", world: 1)).HasWork, "cross-world");
-            Check(!Plan(new TransferLedger(), Settings(true), Cell(10, 1), Cell(12, 0, "Vacuum", solid: true)).HasWork, "solid output");
-        });
-        Test("zero target limit is distinct from unlimited", () => {
-            var state = Settings(true); state.Applied.GasLimit = 0; Check(!Plan(new TransferLedger(), state, Cell(10, 1), Cell(12, 0, "Vacuum")).HasWork, "zero ignored");
-            state.Applied.GasLimit = null; Check(Plan(new TransferLedger(), state, Cell(10, 1), Cell(12, 0, "Vacuum")).HasWork, "unlimited blocked");
-        });
-        Test("editing configuration keeps the old route until drained", () => {
-            var b = Stock(); var state = Settings(true); var next = state.Applied.Clone(); next.Direction = -1;
-            Check(state.Request(next, new[] { b }) && state.Pending != null && state.Applied.Direction == 1, "old config replaced early");
-            var p = Plan(b, state, Cell(10, 2), Cell(12, 0, "Vacuum")); Check(p.Intake == 0 && p.Target == 12 && p.Output > 0, "drain route replaced");
-            var e = b.BeginEmit(b.Mass); b.FinishEmit(e.Id, true); Check(state.Settle(new[] { b }) && state.Applied.Direction == -1, "pending never committed");
-        });
-        Test("adding allowed media applies immediately without disturbing inventory", () => {
-            var state = Settings(true); var next = state.Applied.Clone(); next.Allowed.Add("Oxygen"); var b = Stock(); state.Request(next, new[] { b });
-            Check(state.Pending == null && state.Applied.Allowed.Contains("Oxygen") && b.Mass == .2, "safe addition unnecessarily drained");
-        });
-        Test("pause stops normal and configuration-draining work", () => {
-            var state = Settings(true); state.Paused = true; var next = state.Applied.Clone(); next.Active = false; var b = Stock(); state.Request(next, new[] { b });
-            Check(!Plan(b, state, Cell(10, 1), Cell(12, 0, "Vacuum")).HasWork, "paused drain ran");
+            Check(!Plan(new TransferLedger(), Settings(), Cell(10, 1), Cell(12, 0, "Vacuum", world: 1)).HasWork, "cross-world");
+            Check(!Plan(new TransferLedger(), Settings(), Cell(10, 1), Cell(12, 0, "Vacuum", solid: true)).HasWork, "solid output");
         });
         Test("demolition permits zero-power return to original source while paused", () => {
-            var state = Settings(true); state.Paused = state.Demolishing = true; var p = Plan(Stock(), state, Cell(10, 1), Cell(12, 0, "Vacuum"));
-            Check(p.Output == .2 && p.Target == 10 && p.Intake == 0 && p.Watts == 0, "safe demolition return wrong");
-        });
-        Test("canceling pending settings cannot reverse delivered matter", () => {
-            var b = Stock(); var state = Settings(); var next = state.Applied.Clone(); next.Direction = -1; state.Request(next, new[] { b }); var e = b.BeginEmit(.1); b.FinishEmit(e.Id, true); state.CancelPending();
-            Check(state.Pending == null && state.Applied.Direction == 1 && b.Mass == .1, "cancel rolled back stock");
-        });
-        Test("drafts are independent and become stale on external copy", () => {
-            var state = Settings(); var edit = new EditSession(state); edit.Draft.Active = true; Check(!state.Applied.Active, "draft mutated applied");
-            var next = state.Applied.Clone(); next.Allowed.Add("Oxygen"); state.Request(next, Array.Empty<TransferLedger>()); edit.Observe(state); Check(edit.Stale && edit.Draft.Active && !edit.Draft.Allowed.Contains("Oxygen"), "input overwritten");
-        });
-        Test("numeric input rejects negatives NaN infinity and blank", () => {
-            foreach (var text in new[] { "-1", "NaN", "Infinity", "1e999", "", "junk" }) Check(!MembraneSettings.TryLimit(text, CultureInfo.InvariantCulture, out _), "invalid accepted: " + text);
-            Check(MembraneSettings.TryLimit("0", CultureInfo.InvariantCulture, out double zero) && zero == 0, "zero rejected");
-            Check(MembraneSettings.TryLimit("1,25", CultureInfo.GetCultureInfo("fr-FR"), out double value) && value == 1.25, "culture ignored");
-        });
-        Test("partial payment gives every work unit the same fraction", () => {
-            Near(NetworkPolicy.Fraction(12, 120, .2), .5, "half payment wrong"); Near(NetworkPolicy.Fraction(0, 0, .2), 0, "idle division"); Near(NetworkPolicy.Fraction(100, 120, .2), 1, "overbudget");
-        });
-        Test("multi-cell doors join adjacent tiles once, diagonals remain separate", () => {
-            var nodes = new[] { new NetworkNode { Id = 1, World = 0, Cells = new[] { 22, 32 } }, new NetworkNode { Id = 2, World = 0, Cells = new[] { 33 } }, new NetworkNode { Id = 3, World = 0, Cells = new[] { 44 } } };
-            var components = NetworkPolicy.Components(nodes, 10); Check(components.Count == 2 && components[0].Length == 2, "door duplicated or diagonal joined");
-        });
-        Test("topology cannot wrap rows or connect worlds", () => {
-            var nodes = new[] { new NetworkNode { Id = 1, World = 0, Cells = new[] { 29 } }, new NetworkNode { Id = 2, World = 0, Cells = new[] { 30 } }, new NetworkNode { Id = 3, World = 1, Cells = new[] { 39 } } };
-            Check(NetworkPolicy.Components(nodes, 10).Count == 3, "invalid adjacency");
-        });
-        Test("inputs deduplicate real circuits with deterministic priority", () => {
-            var inputs = new[] { new InputCandidate { Cell = 30, Circuit = 1, Priority = 5 }, new InputCandidate { Cell = 20, Circuit = 1, Priority = 5 }, new InputCandidate { Cell = 40, Circuit = 2, Priority = 9 }, new InputCandidate { Cell = 10, Circuit = ushort.MaxValue, Priority = 9 } };
-            var ranked = NetworkPolicy.Deduplicate(inputs); Check(ranked.Length == 2 && ranked[0].Cell == 40 && ranked[1].Cell == 20, "election wrong");
-        });
-        Test("main shortage switches after two seconds and idle does not fail", () => {
-            var e = new SourceElection(); var ranked = new[] { new InputCandidate { Cell = 10 }, new InputCandidate { Cell = 12 } };
-            e.Choose(ranked, 0, 0, false); for (int i = 0; i < 20; i++) e.Choose(ranked, 0, .2, false); Check(e.CurrentCell == 10, "idle falsely failed");
-            e.Choose(ranked, 0, 1, true); Check(e.CurrentCell == 10, "failed too early"); e.Choose(ranked, 0, 1, true); Check(e.CurrentCell == 12, "backup never selected");
-        });
-        Test("failed primary comeback trial restores backup and cools down", () => {
-            var e = new SourceElection(); var ranked = new[] { new InputCandidate { Cell = 10 }, new InputCandidate { Cell = 12 } };
-            e.Choose(ranked, 0, 0, false); e.Choose(ranked, 0, 2, true); e.Choose(ranked, 1, 5, true); Check(e.CurrentCell == 10, "trial not started"); e.Choose(ranked, 0, .2, true); Check(e.CurrentCell == 12, "failed trial did not revert");
+            var state = Settings(); state.Paused = state.Demolishing = true; var p = Plan(Stock(), state, Cell(10, 1), Cell(12, 0, "Vacuum"));
+            Check(p.Output == .2 && p.Target == 10 && p.Intake == 0, "safe demolition return wrong");
         });
         Test("random transfer failures conserve mass heat and all germs", () => {
             var random = new Random(182); var b = new TransferLedger(); double consumed = 0, heat = 0, emitted = 0, emittedHeat = 0; int germs = 0, emittedGerms = 0;
@@ -193,11 +128,103 @@ class Program
             claims.Claim(first, 10, 12); var id = first.BeginIntake("Hydrogen", MediumPhase.Gas, .01, 10, 12, 255); first.AcceptIntake(id, 0, 0, 255, 0); claims.Settle(first);
             Check(claims.Claim(second, 10, 12), "empty failed transaction blocked network");
         });
-        Test("invalid raw numeric drafts survive unrelated edits and re-selection", () => {
-            var state = Settings(); state.Applied.GasLimit = .5; var edit = new EditSession(state) { GasText = "wrong" };
-            edit.Draft.LiquidLimit = 1; edit.Observe(state);
-            Check(edit.GasText == "wrong" && !MembraneSettings.TryLimit(edit.GasText, CultureInfo.CurrentCulture, out _), "unrelated control overwrote invalid text");
-            edit.Reset(state); Check(edit.GasText == .5.ToString(CultureInfo.CurrentCulture), "explicit undo did not restore valid value");
+        Test("repeated and reversed claims by one owner remain exclusive without allocation", () => {
+            var claims = new PassiveClaims(); var owner = Stock(.01); var other = new TransferLedger();
+            Check(claims.Claim(owner, 10, 12), "initial reservation failed");
+            for (int i = 0; i < 64; i++) { claims.Claim(owner, 10, 12); claims.Claim(owner, 12, 10); }
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            bool accepted = true;
+            for (int i = 0; i < 10000; i++) { accepted &= claims.Claim(owner, 10, 12); accepted &= claims.Claim(owner, 12, 10); }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Check(accepted && allocated == 0, $"repeat claims allocated {allocated} bytes or rejected their owner");
+            Check(!claims.Claim(other, 10, 14) && !claims.Claim(other, 14, 12), "repeated claim lost an endpoint");
+            var ticket = owner.BeginEmit(.01); owner.FinishEmit(ticket.Id, true); claims.Settle(owner);
+            Check(claims.Claim(other, 10, 12), "repeated route did not release both endpoints");
+        });
+        Test("a route with one shared endpoint releases its single cell", () => {
+            var claims = new PassiveClaims(); var owner = new TransferLedger(); var other = new TransferLedger();
+            Check(claims.Claim(owner, 10, 10) && claims.Claim(owner, 10, 10), "same-cell claim rejected");
+            Check(!claims.Claim(other, 10, 12), "same-cell route did not reserve its endpoint");
+            claims.Settle(owner);
+            Check(claims.Claim(other, 10, 12), "same-cell route did not release its endpoint");
+        });
+        Test("settlement releases every route owned by one ledger and preserves unrelated owners", () => {
+            var claims = new PassiveClaims(); var owner = new TransferLedger(); var neighbour = Stock(); var next = new TransferLedger();
+            Check(claims.Claim(owner, 10, 12) && claims.Claim(owner, 12, 14) && claims.Claim(owner, 20, 22), "multi-route reservation failed");
+            Check(claims.Claim(neighbour, 30, 32), "unrelated reservation failed");
+            claims.Settle(owner);
+            Check(claims.Claim(next, 10, 12) && claims.Claim(next, 14, 20) && claims.Claim(next, 22, 24), "settlement forgot an earlier route");
+            Check(!claims.Claim(next, 30, 34) && !claims.Claim(next, 34, 32), "settlement released another owner's route");
+        });
+        Test("a conflicting claim never reserves its free endpoint", () => {
+            var claims = new PassiveClaims(); var owner = new TransferLedger(); var blocker = Stock(); var next = new TransferLedger(); var unclaimed = new TransferLedger();
+            Check(claims.Claim(owner, 10, 11) && claims.Claim(blocker, 12, 14), "initial routes failed");
+            Check(!claims.Claim(owner, 16, 12) && !claims.Claim(owner, 14, 18), "conflicting route accepted");
+            Check(claims.Claim(next, 16, 18), "failed route partially reserved a free endpoint");
+            Check(!claims.Claim(unclaimed, 24, 12) && !claims.Claim(unclaimed, 14, 26), "new owner's conflicting route accepted");
+            Check(claims.Claim(next, 24, 26), "new owner's failed route partially reserved a free endpoint");
+            claims.Settle(unclaimed);
+            Check(!claims.Claim(unclaimed, 24, 26), "failed new owner released the successful owner's endpoints");
+            claims.Settle(owner);
+            Check(claims.Claim(owner, 10, 11), "original route did not release");
+            Check(!claims.Claim(owner, 16, 18) && !claims.Claim(owner, 12, 14), "failed route settlement released another owner");
+        });
+        Test("an empty parcel list retains passive claims while intake is in flight", () => {
+            var claims = new PassiveClaims(); var owner = new TransferLedger(); var other = new TransferLedger();
+            Check(claims.Claim(owner, 10, 12), "initial reservation failed");
+            long id = owner.BeginIntake("Hydrogen", MediumPhase.Gas, .01, 10, 12, 255);
+            claims.Settle(owner);
+            Check(owner.Parcels.Count == 0 && owner.InFlight && !claims.Claim(other, 10, 12), "in-flight intake released its endpoints");
+            owner.AcceptIntake(id, 0, 0, 255, 0); claims.Settle(owner);
+            Check(claims.Claim(other, 10, 12), "zero-mass intake did not release its endpoints");
+        });
+        Test("stock in-flight emission failure and partial delivery retain passive claims", () => {
+            var claims = new PassiveClaims(); var owner = Stock(.02); var other = new TransferLedger();
+            Check(claims.Claim(owner, 10, 12), "initial reservation failed");
+            claims.Settle(owner); Check(!claims.Claim(other, 10, 12), "held stock released its endpoints");
+            var ticket = owner.BeginEmit(.01); claims.Settle(owner);
+            Check(!claims.Claim(other, 10, 12), "in-flight emission released its endpoints");
+            owner.FinishEmit(ticket.Id, false); claims.Settle(owner);
+            Check(!claims.Claim(other, 10, 12), "failed emission released its endpoints");
+            ticket = owner.BeginEmit(.01); owner.FinishEmit(ticket.Id, true); claims.Settle(owner);
+            Check(!claims.Claim(other, 10, 12), "partial delivery released remaining stock's endpoints");
+            ticket = owner.BeginEmit(owner.Mass); owner.FinishEmit(ticket.Id, true); claims.Settle(owner);
+            Check(claims.Claim(other, 10, 12), "final delivery did not release its endpoints");
+        });
+        Test("completed emission cannot release claims while a parallel intake remains in flight", () => {
+            var claims = new PassiveClaims(); var owner = Stock(.01); var other = new TransferLedger();
+            Check(claims.Claim(owner, 10, 12), "initial reservation failed");
+            var ticket = owner.BeginEmit(.01); long id = owner.BeginIntake("Hydrogen", MediumPhase.Gas, .01, 10, 12, 255);
+            owner.FinishEmit(ticket.Id, true); claims.Settle(owner);
+            Check(owner.Parcels.Count == 0 && owner.InFlight && !claims.Claim(other, 10, 12), "parallel intake lost its endpoints");
+            owner.AcceptIntake(id, 0, 0, 255, 0); claims.Settle(owner);
+            Check(claims.Claim(other, 10, 12), "last parallel callback did not release its endpoints");
+        });
+        Test("repeated settlement cannot release a newer owner's claims", () => {
+            var claims = new PassiveClaims(); var old = new TransferLedger(); var current = Stock(); var other = new TransferLedger();
+            Check(claims.Claim(old, 10, 12), "initial reservation failed"); claims.Settle(old);
+            Check(claims.Claim(current, 10, 12), "released route not reusable");
+            claims.Settle(old); claims.Settle(old);
+            Check(!claims.Claim(other, 10, 12), "repeat settlement released the newer owner");
+        });
+        Test("clear forgets owners as well as cells before endpoints are reused", () => {
+            var claims = new PassiveClaims(); var old = new TransferLedger(); var current = Stock(); var other = new TransferLedger();
+            Check(claims.Claim(old, 10, 12) && claims.Claim(old, 20, 22), "initial reservation failed");
+            claims.Clear(); Check(claims.Claim(current, 10, 12) && claims.Claim(current, 20, 22), "clear left occupied cells");
+            claims.Settle(old);
+            Check(!claims.Claim(other, 10, 12) && !claims.Claim(other, 20, 22), "old owner survived clear and released current claims");
+            claims.Clear(); claims.Clear();
+            Check(claims.Claim(other, 10, 12) && claims.Claim(other, 20, 22), "repeated clear left occupied cells");
+        });
+        Test("settling an unclaimed empty ledger allocates no temporary lists", () => {
+            var claims = new PassiveClaims(); var held = Stock(); var unclaimed = new TransferLedger(); var other = new TransferLedger();
+            for (int i = 0; i < 128; i++) Check(claims.Claim(held, 100 + i * 2, 101 + i * 2), "held routes failed");
+            for (int i = 0; i < 64; i++) claims.Settle(unclaimed);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 20000; i++) claims.Settle(unclaimed);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Check(allocated == 0, $"unclaimed settlement allocated {allocated} bytes");
+            Check(!claims.Claim(other, 100, 355), "unclaimed settlement released held routes");
         });
         Test("visual neighbours cannot wrap rows or leave the grid", () => {
             Check(VisualPolicy.Mask(39, 20, 400, _ => true) == 13, "right edge wrapped");
@@ -215,44 +242,20 @@ class Program
             Check(VisualPolicy.LocalMask(1, 1) == 4, "world west is not local south at R90");
             for (int mask = 0; mask < 16; mask++) Check(VisualPolicy.LocalMask(mask, 4) == mask, "full turn changes neighbours");
         });
-        Test("visual working signal distinguishes pause and no paid power", () => {
-            var state = Settings(true);
-            Check(VisualPolicy.Signal(state, true, false, 0) == VisualSignal.Waiting, "unpaid activity shown working");
-            state.Paused = true;
-            Check(VisualPolicy.Signal(state, true, true, 1) == VisualSignal.Paused, "paused activity shown working");
-            state.Paused = false; state.Pending = state.Applied.Clone();
-            Check(VisualPolicy.Signal(state, true, true, 1) == VisualSignal.Draining, "configuration drain lost");
+        Test("drain marker shrinks with remaining cache and hides outside drain", () => {
+            var state = Settings(); var capacity = 1.0;
+            Check(VisualPolicy.DrainSegments(state, .9, capacity) == 0, "idle building showed a drain marker");
+            state.Pending = state.Applied.Clone();
+            Check(VisualPolicy.DrainSegments(state, capacity, capacity) == 3, "full cache marker not full");
+            Check(VisualPolicy.DrainSegments(state, .5, capacity) == 2, "half cache marker did not shrink");
+            Check(VisualPolicy.DrainSegments(state, .01, capacity) == 1, "remaining cache marker vanished too early");
+            Check(VisualPolicy.DrainSegments(state, 0, capacity) == 0, "empty cache marker remained filled");
+            state.Pending = null; state.Demolishing = true;
+            Check(VisualPolicy.DrainSegments(state, .5, capacity) == 2, "deconstruction omitted its return-stock marker");
         });
         Test("door display transitions do not depend on filtration pause", () => {
             Check(VisualPolicy.DoorClip(true, true) == "opening" && VisualPolicy.DoorClip(false, true) == "closing", "transition clip mismatch");
             Check(VisualPolicy.DoorClip(true, false) == "open" && VisualPolicy.DoorClip(false, false) == "closed", "stable clip mismatch");
-        });
-        Test("a newly selected draining building shows its pending configuration", () => {
-            var state = Settings(); var pending = state.Applied.Clone(); pending.Active = true; pending.GasLimit = .75;
-            state.Request(pending, new[] { Stock(.1) });
-            var edit = new EditSession(state);
-            Check(state.Pending != null && edit.Draft.Active && edit.Draft.GasLimit == .75, "saved pending configuration displayed as old applied values");
-            Check(edit.GasText == .75.ToString(CultureInfo.CurrentCulture), "pending numeric text not loaded");
-        });
-        Test("settling the submitted draft does not report an external configuration conflict", () => {
-            var state = Settings(); var unit = Stock(.1); var pending = state.Applied.Clone(); pending.Active = true;
-            state.Request(pending, new[] { unit }); var edit = new EditSession(state); edit.Draft = pending.Clone(); edit.GasText = "wrong";
-            var ticket = unit.BeginEmit(.1); unit.FinishEmit(ticket.Id, true); state.Settle(new[] { unit }); edit.Observe(state);
-            Check(!edit.Stale && edit.BaseRevision == state.Revision, "own drain completion falsely invalidates the draft");
-            Check(edit.GasText == "wrong", "revision acknowledgement erased raw input");
-        });
-        Test("an external draining configuration invalidates an existing old-value draft", () => {
-            foreach (bool edited in new[] { false, true })
-            {
-                var state = Settings(); var edit = new EditSession(state) { GasText = "wrong" };
-                if (edited) edit.Draft.Direction = -1;
-                var external = state.Applied.Clone(); external.Active = true;
-                state.Request(external, new[] { Stock(.1) }); edit.Observe(state);
-                Check(state.Pending != null && edit.Stale && !edit.Draft.Active && edit.Draft.Direction == (edited ? -1 : 1), "external pending configuration falsely acknowledged or overwrote the draft");
-                Check(edit.GasText == "wrong", "external pending configuration erased raw input");
-                edit.Reset(state);
-                Check(!edit.Stale && edit.Draft.Active && edit.Draft.Direction == 1, "explicit reload does not show pending values");
-            }
         });
         Test("transport geometry distinguishes wall axes and rejects grid wrapping", () => {
             var horizontal = FlowGuidance.Endpoints(168, false, 20, 400); var vertical = FlowGuidance.Endpoints(168, true, 20, 400);
@@ -267,44 +270,82 @@ class Program
             Check(!Plan(new TransferLedger(), state, Cell(167, 400, "Salt", solid: true), Cell(169, 400, "Salt", solid: true)).HasWork, "default axis passes neighboring solids");
             Check(FlowGuidance.Obstruction(false, true, true).Contains("旋转为上下"), "no actionable top-wall hint");
         });
-        Test("quick choices commit independently of invalid and unsaved advanced limits", () => {
-            var state = Settings(); state.Applied.GasLimit = .5; var edit = new EditSession(state); edit.Draft.GasLimit = 9; edit.GasText = "wrong";
-            Check(SettingsCommands.Quick(state, Array.Empty<TransferLedger>(), cfg => cfg.Allowed.Add("Oxygen")), "quick choice refused"); edit.ObserveAdvanced(state);
-            Check(state.Applied.Allowed.Contains("Oxygen") && state.Applied.GasLimit == .5, "unsaved upper limit submitted");
-            Check(edit.Draft.GasLimit == 9 && edit.GasText == "wrong" && !edit.Stale && edit.Draft.Allowed.Contains("Oxygen"), "advanced input lost on quick choice");
+        Test("empty lists seal both modes", () => {
+            var state = new BuildingState();
+            foreach (bool block in new[] {false,true}) {
+                state.Applied.BlockList = block;
+                Check(!Plan(new TransferLedger(),state,Cell(10,1),Cell(12,0,"Vacuum")).HasWork,"unconfigured opening");
+            }
         });
-        Test("quick mode drains old stock and acknowledges settlement without erasing advanced input", () => {
-            var state = Settings(); var unit = Stock(.1); var edit = new EditSession(state); edit.Draft.LiquidLimit = 2; edit.LiquidText = "2";
-            Check(SettingsCommands.Quick(state, new[] { unit }, cfg => cfg.Active = true), "mode refused"); edit.ObserveAdvanced(state);
-            Check(state.Pending.Active && !state.Applied.Active && !edit.Stale, "old path bypassed");
-            Check(!SettingsCommands.Quick(state, new[] { unit }, cfg => cfg.Direction = -1), "second pending admitted");
-            var ticket = unit.BeginEmit(.1); unit.FinishEmit(ticket.Id, true); state.Settle(new[] { unit }); edit.ObserveAdvanced(state);
-            Check(!edit.Stale && edit.Draft.Active && edit.Draft.LiquidLimit == 2 && edit.LiquidText == "2", "own settlement conflicts with advanced edits");
+        Test("multi-select allow and block use complementary membership", () => {
+            var state = Settings();
+            foreach (bool block in new[] {false,true}) {
+                state.Applied.BlockList = block;
+                foreach (string id in new[] {"Hydrogen","Water","Oxygen"}) {
+                    var plan = Plan(new TransferLedger(),state,Cell(10,1,id,id=="Water"?MediumPhase.Liquid:MediumPhase.Gas),Cell(12,0,"Vacuum"));
+                    Check(plan.HasWork == ((id!="Oxygen") != block),"wrong rule for "+id);
+                }
+            }
         });
-        Test("external basic changes merge but external limits preserve a conflicted local input", () => {
-            var state = Settings(); var edit = new EditSession(state); edit.Draft.GasLimit = 7; edit.GasText = "7";
-            SettingsCommands.Quick(state, Array.Empty<TransferLedger>(), cfg => cfg.Direction = -1); edit.ObserveAdvanced(state);
-            Check(!edit.Stale && edit.Draft.Direction == -1, "external basic setting conflicts with limits");
-            SettingsCommands.Quick(state, Array.Empty<TransferLedger>(), cfg => cfg.GasLimit = 2); edit.ObserveAdvanced(state);
-            Check(edit.Stale && edit.Draft.GasLimit == 7 && edit.GasText == "7", "external limit erased edited value");
-            edit.Reset(state); Check(!edit.Stale && edit.Draft.GasLimit == 2, "explicit reload wrong");
+        Test("both directions follow pressure and one-way cannot pump uphill", () => {
+            var state=Settings();
+            Check(state.Applied.Direction==0,"new membrane not bidirectional");
+            foreach (int direction in new[]{0,1,-1}) {
+                state.Applied.Direction=direction;
+                foreach(int sign in new[]{-1,1}) {
+                    var plan=Plan(new TransferLedger(),state,Cell(10,1+sign),Cell(12,1-sign));
+                    Check(plan.HasWork==(direction==0||sign==direction),"direction ignored");
+                }
+            }
         });
-        Test("clean advanced fields follow external saved limits and demolition rejects quick changes", () => {
-            var state = Settings(); var edit = new EditSession(state) { PriorityText = "9" };
-            SettingsCommands.Quick(state, Array.Empty<TransferLedger>(), cfg => cfg.GasLimit = 2); Check(edit.ObserveAdvanced(state) && edit.GasText == "2", "clean limits do not refresh");
-            Check(edit.PriorityText == "9", "external limits reset the independent priority input");
-            state.Demolishing = true; int revision = state.Revision;
-            Check(!SettingsCommands.Quick(state, Array.Empty<TransferLedger>(), cfg => cfg.Allowed.Clear()) && revision == state.Revision, "demolition settings changed");
+        Test("editing with held material immediately replaces the rule and returns old stock", () => {
+            var state=Settings(); var stock=Stock(); var next=state.Applied.Clone();
+            next.BlockList=true;
+            Check(state.Request(next)&&state.Pending==null&&state.Applied.BlockList,"edit blocked");
+            next.Allowed.Clear();
+            var plan=Plan(stock,state,Cell(10,1),Cell(12,0,"Vacuum"));
+            Check(plan.Target==10&&plan.Output==stock.Mass&&state.Applied.Allowed.Count==2,"lost stock or aliased selection");
+            Check(state.Request(next),"second change blocked");
         });
-        Test("waiting diagnostics distinguish foreign medium limit gravity and balance", () => {
-            var state = Settings(); var a = Cell(10, 1); var b = Cell(12, .5, "Oxygen"); var empty = new TransferLedger();
-            Check(FlowGuidance.Waiting(empty, state, a, b, 0, _ => b).Contains("其他介质"), "foreign outlet mistaken for working");
-            b = Cell(12, .5); state.Applied.GasLimit = .4;
-            Check(FlowGuidance.Waiting(empty, state, a, b, 0, _ => b).Contains("目标上限"), "zero headroom unexplained");
-            state.Applied.GasLimit = null; b.Mass = a.Mass;
-            Check(FlowGuidance.Waiting(empty, state, a, b, 0, _ => b).Contains("平衡"), "balanced state unexplained");
-            a = Cell(10, 1, "Water", MediumPhase.Liquid, y: 1); b = Cell(12, 0, "Vacuum", y: 2);
-            Check(FlowGuidance.Waiting(empty, state, a, b, 0, _ => b).Contains("向上输液"), "gravity unexplained");
+        Test("old pressure configuration and passive direction migrate safely", () => {
+            var state=Settings(); state.Applied.Direction=1; state.Applied.GasLimit=0;
+            state.Restore(1);
+            Check(state.Applied.Direction==0&&state.Applied.GasLimit==null,"legacy restriction survived");
+            Check(Plan(new TransferLedger(),state,Cell(10,0,"Vacuum"),Cell(12,1)).HasWork,"reverse blocked");
+        });
+        Test("legacy pending powered mode becomes one-way without power", () => {
+            var state=Settings(); state.Pending=new MembraneSettings { Active=true, Direction=-1 };
+            state.Pending.Allowed.Add("Oxygen"); state.Restore(1);
+            Check(!state.Applied.Active&&state.Applied.Direction==-1&&state.Applied.Allows("Oxygen")&&state.Pending==null,"legacy selection lost");
+        });
+        Test("pause prevents new intake and demolition rejects edits", () => {
+            var state=Settings(); state.Paused=true;
+            Check(!Plan(new TransferLedger(),state,Cell(10,1),Cell(12,0,"Vacuum")).HasWork,"paused intake");
+            state.Demolishing=true; Check(!state.Request(new MembraneSettings()),"demolition edit");
+        });
+        Test("edits while callback is pending settle once", () => {
+            var state=Settings(); var stock=new TransferLedger();
+            long id=stock.BeginIntake("Hydrogen",MediumPhase.Gas,.2,10,12,1);
+            state.Request(new MembraneSettings());
+            Check(!Plan(stock,state,Cell(10,1),Cell(12,0,"Vacuum")).HasWork,"overlap");
+            stock.AcceptIntake(id,.2,310,1,7);
+            var plan=Plan(stock,state,Cell(10,1),Cell(12,0,"Vacuum"));
+            Check(plan.Target==10&&plan.Output==.2,"did not return");
+        });
+        Test("closed filter cannot leak old stock if its source changed", () => {
+            var stock=Stock();
+            var plan=Plan(stock,new BuildingState(),Cell(10,1,"Oxygen"),Cell(12,0,"Vacuum"));
+            Check(!plan.HasWork&&stock.Mass==.2,"blocked return leaked");
+        });
+        Test("blocked destination returns to matching source", () => {
+            var p=Plan(Stock(),Settings(),Cell(10,1),Cell(12,1,"Oxygen"));
+            Check(p.Output==.2&&p.Target==10,"stranded on blocked exit");
+        });
+        Test("visuals distinguish idle, working, pause and deconstruction", () => {
+            var state=Settings();
+            Check(VisualPolicy.Signal(state,0)==VisualSignal.Idle&&VisualPolicy.Signal(state,1)==VisualSignal.Working,"idle");
+            state.Paused=true;Check(VisualPolicy.Signal(state,1)==VisualSignal.Paused,"pause");
+            state.Demolishing=true;Check(VisualPolicy.Signal(state,1)==VisualSignal.Draining&&!VisualPolicy.ShowPauseBadge(true,true),"demolition");
         });
         Console.WriteLine($"{passed} regression scenarios passed");
     }

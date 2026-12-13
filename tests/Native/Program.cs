@@ -33,18 +33,11 @@ static class Program
             var harmony = new Harmony("BaiyeMembrane.Native.ContractTests"); harmony.PatchAll(typeof(MembraneMod).Assembly);
             var methods = harmony.GetPatchedMethods().ToArray(); Assert(methods.Length >= 12, "patch set missing"); harmony.UnpatchAll(harmony.Id);
         });
-        Test("payment patch targets both original generator and battery debit paths", () => {
-            foreach (var name in new[] { "PowerFromGenerator", "PowerFromBatteries" })
-            {
-                var method = AccessTools.Method(typeof(CircuitManager), name); Assert(method.ReturnType == typeof(float), "remaining joules contract changed");
-                Assert(method.GetParameters().Any(p => p.Name == "c" && p.ParameterType == typeof(IEnergyConsumer)), "consumer binding changed");
-            }
-            var input = new MembranePowerInput(null, 8) { Demand = 120 };
-            var payment = typeof(MembraneMod).Assembly.GetType("Baiye.SelectiveMembrane.MembraneActualPayment");
-            AccessTools.Method(payment, "Postfix").Invoke(null, new object[] { input, 12f, 24f });
-            AccessTools.Method(payment, "Postfix").Invoke(null, new object[] { input, 8f, 12f });
-            Assert(input.Paid == 16, "partial payments not accumulated");
-            input.SetConnectionStatus(CircuitManager.ConnectionStatus.Unpowered); Assert(input.Paid == 16 && !input.IsPowered, "unpowered discarded partial payment");
+        Test("building simulates independently without circuit consumers or debit patches", () => {
+            Assert(typeof(ISim200ms).IsAssignableFrom(typeof(MembraneBuilding)), "no native sim tick");
+            Assert(!typeof(MembraneBuilding).Assembly.GetTypes().Any(t => typeof(IEnergyConsumer).IsAssignableFrom(t)), "consumer remains");
+            var tick=Calls(AccessTools.Method(typeof(MembraneBuilding),"Sim200ms"));
+            Assert(tick.Any(m=>m.Name=="Intake")&&tick.Any(m=>m.Name=="Emit"),"transfer missing");
         });
         Test("native consumption has exact-cell radius and a real result callback", () => {
             Assert(typeof(Sim.MassConsumedCallback).GetField("mass").FieldType == typeof(float), "actual amount callback missing");
@@ -72,10 +65,12 @@ static class Program
         Test("persistent JSON round trip retains all parcels pending configuration and order intent", () => {
             var unit = new TransferLedger(); var id = unit.BeginIntake("Hydrogen", MediumPhase.Gas, .2, 10, 12, 1); unit.AcceptIntake(id, .17, 347, 1, 11);
             var state = new BuildingState { Demolishing = true, Paused = true, InputPriority = 9 };
-            state.Applied.Allowed.Add("Hydrogen"); var next = state.Applied.Clone(); next.Active = true; state.Request(next, new[] { unit });
+            state.Applied.Allowed.Add("Hydrogen"); var next = state.Applied.Clone(); next.Active = true; next.Direction=-1; state.Pending=next;
             var saved = JsonConvert.DeserializeObject<SavedBuilding>(JsonConvert.SerializeObject(new SavedBuilding { State = state, Units = new[] { unit } }));
             saved.Units[0].ValidateForSave(); Assert(saved.Units[0].Mass == .17 && saved.Units[0].Parcels[0].Temperature == 347 && saved.Units[0].Parcels[0].Germs == 11, "matter changed");
             Assert(saved.State.Pending.Active && saved.State.Demolishing && saved.State.Paused && saved.State.InputPriority == 9, "intent lost");
+            saved.State.Restore(saved.Schema);
+            Assert(saved.State.Applied.Direction==-1 && !saved.State.Applied.Active && saved.State.Pending==null && saved.Units[0].Mass==.17,"migration lost stock or selection");
             Assert(!saved.Units[0].InFlight && saved.Units[0].Sequence == unit.Sequence, "native handle replayed");
         });
         Test("building and world recovery use actual game save annotations", () => {
@@ -142,7 +137,7 @@ static class Program
                 "pruned travelers cannot reconcile the closed display");
         });
         Test("world teardown clears the visual member registry", () => {
-            Assert(Calls(AccessTools.Method(typeof(MembraneNetworks), "Reset")).Any(m => m.DeclaringType == typeof(MembraneVisual) && m.Name == "Reset"), "visual members leak across worlds");
+            Assert(Calls(AccessTools.Method(typeof(MembraneRecovery), "OnCleanUp")).Any(m => m.DeclaringType == typeof(MembraneVisual) && m.Name == "Reset"), "visual members leak across worlds");
         });
         Test("hidden settings controls refresh without an active ancestor lookup", () => {
             // The real crash at IL_011e follows a zero-argument parent lookup
@@ -155,13 +150,13 @@ static class Program
         });
         Test("settings construction completes before callbacks can refresh missing controls", () => {
             var build = PatchProcessor.GetOriginalInstructions(AccessTools.Method(typeof(MembraneSideScreen), "Build")).ToList();
-            int initialized = build.FindLastIndex(i => i.opcode == System.Reflection.Emit.OpCodes.Stfld && i.operand is FieldInfo f && f.Name == "bulkApply");
+            int initialized = build.FindLastIndex(i => i.opcode == System.Reflection.Emit.OpCodes.Stfld && i.operand is FieldInfo f && f.Name == "cancel");
             int ready = build.FindLastIndex(i => i.opcode == System.Reflection.Emit.OpCodes.Stfld && i.operand is FieldInfo f && f.Name == "built");
             Assert(initialized >= 0 && ready > initialized, "early built flag exposes half-built settings controls to callbacks");
         });
-        Test("native panel deactivation closes overlay popups while retaining editing sessions", () => {
+        Test("native panel deactivation closes overlay popups when switching targets", () => {
             var disable = AccessTools.DeclaredMethod(typeof(MembraneSideScreen), "OnCmpDisable");
-            Assert(disable != null && Calls(disable).Any(m => m.Name == "ClosePopup") && Calls(disable).Any(m => m.Name == "FinishEditing"),
+            Assert(disable != null && Calls(disable).Any(m => m.Name == "ClosePopup"),
                 "DetailsScreen direct SetActive(false) leaves an editable orphan overlay");
             Assert(!Calls(disable).Any(m => m.Name == "ClearTarget" || m.Name == "Clear"), "panel deactivation discards retained drafts");
             foreach (var method in new[] { "ClosePopup", "RebuildElementList" })
@@ -190,12 +185,23 @@ static class Program
             Assert(!Calls(AccessTools.Method(typeof(MembraneFlowPreview), "Update")).Any(m => m.DeclaringType == typeof(SimMessages)), "preview mutates Sim");
             Assert(Calls(AccessTools.Method(typeof(MembraneConstructionHint), "Postfix")).Any(m => m.Name == "GetActionString"), "rotation help ignores rebound key");
         });
-        Test("confirmed element selection submits through the safe quick configuration path", () => {
+        Test("element toggles apply without confirmation", () => {
             Assert(!Calls(AccessTools.Method(typeof(MembraneConstructionHint), "Postfix")).Any(m => m.Name == "BeginDrawing"), "flow card erases original construction instructions");
-            var calls = Calls(AccessTools.Method(typeof(MembraneSideScreen), "ConfirmElements"));
-            Assert(calls.Any(m => m.DeclaringType == typeof(SettingsCommands) && m.Name == "Quick"), "selection remains an unapplied draft");
-            Assert(!calls.Any(m => m.Name == "CaptureLimitFields" || m.Name == "CommitDraft"), "choice submits unsaved numeric fields");
-            Assert(AccessTools.Field(typeof(MembraneSideScreen), "popupRevision") != null, "stale chooser has no revision guard");
+            Assert(Calls(AccessTools.Method(typeof(MembraneSideScreen),"ToggleElement")).Any(m=>m.Name=="Change"),"toggle is detached");
+            Assert(Calls(AccessTools.Method(typeof(MembraneSideScreen),"Change")).Any(m=>m.Name=="Apply"),"toggle not committed");
+        });
+        Test("copy settings applies an independent rule and keeps door permissions separate", () => {
+            var copy=Calls(AccessTools.Method(typeof(MembraneBuilding),"CopySettings"));
+            Assert(copy.Any(m=>m.Name=="Clone") && copy.Any(m=>m.Name=="Apply"),"copy detached");
+            Assert(!copy.Any(m=>m.DeclaringType==typeof(AccessControl)||m.DeclaringType==typeof(MembraneDoor)),"copy reset access");
+            Assert(AccessTools.Method(typeof(MembranePermissionCopyGuard),"Prefix")!=null,"native permission guard missing");
+        });
+        Test("schema 2 retains filter mode and direction", () => {
+            var saved=new SavedBuilding { Schema=2 };
+            saved.State.Applied.BlockList=true; saved.State.Applied.Direction=-1; saved.State.Applied.Allowed.Add("Hydrogen");
+            var back=JsonConvert.DeserializeObject<SavedBuilding>(JsonConvert.SerializeObject(saved));
+            back.State.Restore(back.Schema);
+            Assert(back.State.Applied.Direction==-1&&!back.State.Applied.Allows("Hydrogen")&&back.State.Applied.Allows("Oxygen"),"schema 2 lost settings");
         });
         Console.WriteLine($"{passed} native managed contracts passed (no Unity/SimDLL execution)");
     }

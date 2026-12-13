@@ -17,7 +17,7 @@ namespace Baiye.SelectiveMembrane
         public TransferLedger[] Units;
     }
     [SerializationConfig(KSerialization.MemberSerialization.OptIn)]
-    public sealed class MembraneBuilding : KMonoBehaviour
+    public sealed class MembraneBuilding : KMonoBehaviour, ISim200ms
     {
         [Serialize] string snapshot;
         public BuildingState State { get; private set; } = new BuildingState();
@@ -27,40 +27,39 @@ namespace Baiye.SelectiveMembrane
         public int World { get; private set; }
         public bool Ready { get; private set; }
         internal bool EarlyDemolition;
-        internal MembraneNetwork Network;
-        internal readonly List<MembranePowerInput> Inputs = new List<MembranePowerInput>();
-        public string LastCopyResult = "";
         readonly Queue<System.Tuple<float, double>> deliveries = new Queue<System.Tuple<float, double>>();
+        float simulatedTime;
+        float lastDeliveryAt = float.NegativeInfinity;
         public double RecentRate { get { TrimDeliveries(); return deliveries.Sum(d => d.Item2) / 5; } }
+        internal bool DeliveredRecently => simulatedTime - lastDeliveryAt <= .5f;
         protected override void OnSpawn()
         {
             base.OnSpawn();
             Cells = GetComponent<Building>().PlacementCells.ToArray();
             World = Grid.WorldIdx[Cells[0]];
-            bool rotated = GetComponent<Rotatable>()?.GetOrientation() != Orientation.Neutral;
+            bool rotated = (GetComponent<Rotatable>()?.GetOrientation() ?? Orientation.Neutral) != Orientation.Neutral;
             Vertical = rotated;
             Units = Cells.Select(_ => new TransferLedger()).ToArray();
             if (!string.IsNullOrEmpty(snapshot))
             {
                 var saved = JsonConvert.DeserializeObject<SavedBuilding>(snapshot);
-                if (saved.Schema != 1 || saved.Units.Length != Cells.Length || !saved.State.Applied.Valid) throw new InvalidOperationException("Unsupported membrane save state");
-                State = saved.State; Units = saved.Units;
+                if (saved.Units?.Length != Cells.Length || saved.State == null) throw new InvalidOperationException("Unsupported membrane save state");
+                State = saved.State; State.Restore(saved.Schema); Units = saved.Units;
                 foreach (var unit in Units) unit.ValidateForSave();
             }
-            if (!State.Applied.Active) foreach (var unit in Units) if (!unit.Empty) NativeTransfer.Passive.Claim(unit, unit.Source, unit.Target);
+            foreach (var unit in Units) if (!unit.Empty) NativeTransfer.Passive.Claim(unit, unit.Source, unit.Target);
             if (EarlyDemolition) State.Demolishing = true;
             Subscribe((int)GameHashes.CopySettings, CopySettings);
-            foreach (int cell in Cells) Inputs.Add(new MembranePowerInput(this, cell));
-            MembraneNetworks.Add(this); Ready = true;
+            Ready = true;
         }
         [OnSerializing] void Serialize()
         {
             foreach (var unit in Units) unit.ValidateForSave();
-            snapshot = JsonConvert.SerializeObject(new SavedBuilding { State = State, Units = Units });
+            snapshot = JsonConvert.SerializeObject(new SavedBuilding { Schema = 2, State = State, Units = Units });
         }
         protected override void OnCleanUp()
         {
-            Ready = false; MembraneNetworks.Remove(this);
+            Ready = false;
             if (MembraneRecovery.Instance != null)
                 foreach (var unit in Units ?? Array.Empty<TransferLedger>()) if (!unit.Empty) MembraneRecovery.Instance.Adopt(unit, World);
             base.OnCleanUp();
@@ -81,37 +80,36 @@ namespace Baiye.SelectiveMembrane
             }
             return TransferPolicy.Plan(Units[index], State, a, b, dt, NativeTransfer.Read);
         }
-        internal void Execute(int index, WorkPlan paid, double fraction)
+        public void Sim200ms(float dt)
         {
-            if (!Ready || NativeTransfer.Saving || fraction <= 0) return;
-            var fresh = Plan(index, .2);
-            if (paid.Element != fresh.Element || paid.Source != fresh.Source || paid.Target != fresh.Target) return;
-            var unit = Units[index];
-            if (paid.Output > 0 && fresh.Output > 0)
-                NativeTransfer.Emit(unit, fresh.Target, Math.Min(paid.Output * fraction, fresh.Output), State.Demolishing ? double.PositiveInfinity : TransferPolicy.Headroom(State.Applied, NativeTransfer.Read(fresh.Target), unit.Phase), Delivered);
-            if (paid.Intake > 0 && fresh.Intake > 0)
+            if (!Ready || NativeTransfer.Saving || dt <= 0) return;
+            simulatedTime += dt;
+            Prepare();
+            for (int i = 0; i < Units.Length && Ready; i++)
             {
-                fresh.Intake = Math.Min(paid.Intake * fraction, fresh.Intake);
-                NativeTransfer.Intake(unit, fresh);
+                if (Units[i].Empty && (State.Paused || State.Demolishing || State.Applied.Allowed.Count == 0)) continue;
+                var plan = Plan(i, dt);
+                if (plan.Output > 0)
+                    NativeTransfer.Emit(Units[i], plan.Target, plan.Output, double.PositiveInfinity, plan.Target == plan.Source ? null : (System.Action<double>)Delivered);
+                else if (plan.Intake > 0)
+                    NativeTransfer.Intake(Units[i], plan);
             }
         }
-        void Delivered(double amount) { deliveries.Enqueue(Tuple.Create(Time.unscaledTime, amount)); TrimDeliveries(); }
-        void TrimDeliveries() { while (deliveries.Count > 0 && Time.unscaledTime - deliveries.Peek().Item1 > 5) deliveries.Dequeue(); }
-        public bool Apply(Core.MembraneSettings cfg) => State.Request(cfg, Units);
+        void Delivered(double amount) { lastDeliveryAt = simulatedTime; deliveries.Enqueue(Tuple.Create(lastDeliveryAt, amount)); TrimDeliveries(); }
+        void TrimDeliveries() { while (deliveries.Count > 0 && simulatedTime - deliveries.Peek().Item1 > 5) deliveries.Dequeue(); }
+        public bool Apply(Core.MembraneSettings cfg) => State.Request(cfg);
         public void Pause() { State.Paused = !State.Paused; }
         public void CancelDemolition() { State.Demolishing = false; GetComponent<Deconstructable>().CancelDeconstruction(); GetComponent<MembraneDoor>()?.RefreshNavigation(true); }
         void CopySettings(object data)
         {
             var source = (data as GameObject)?.GetComponent<MembraneBuilding>();
-            if (source == null || source == this) return;
+            if (source == null || !source.Ready || source == this || !Ready) return;
             var copied = source.State.Applied.Clone();
-            if (source.Vertical != Vertical) { copied.Direction = State.Applied.Direction; LastCopyResult = "已复制；输运轴不同，保留原方向"; }
-            else LastCopyResult = "已复制当前应用配置";
-            if (!Apply(copied)) LastCopyResult = "已有待应用配置，已跳过";
+            if (source.Vertical != Vertical) copied.Direction = State.Applied.Direction;
+            Apply(copied);
         }
         internal void Prepare()
         {
-            State.Settle(Units);
             GetComponent<MembraneDoor>()?.RefreshNavigation();
             if (State.Demolishing && Units.All(u => u.Empty) && (GetComponent<MembraneDoor>()?.Travelers ?? 0) == 0)
             {
@@ -127,15 +125,18 @@ namespace Baiye.SelectiveMembrane
         }
         public string Status()
         {
-            if (State.Demolishing) return "等待安全退料后拆除";
-            if (State.Paused) return "筛分已暂停";
-            if (State.Pending != null) return "排空旧库存后应用配置";
-            if (State.Applied.Allowed.Count == 0) return "请先选择允许介质";
-            if (Units.Any(u => u.InFlight)) return "等待原生转移回调";
-            if (Units.Any(u => !u.Empty && NativeTransfer.Resolve(u.Element) == null)) return "缓存介质对应的模组未加载；库存已保留";
-            if (State.Applied.Active && Network?.Demand > 0 && Network.Fraction <= 0) return "等待供电";
+            if (State.Demolishing) return MembraneStrings.Text("等待安全退料后拆除", "Waiting to return stored media safely before deconstruction");
+            if (Units.Any(u => !u.Empty && NativeTransfer.Resolve(u.Element) == null))
+                return MembraneStrings.Text("物质模组未加载，库存已保留", "Missing element mod · stock retained");
+            if ((State.Paused || State.Applied.Allowed.Count == 0) && Units.Any(u => !u.Empty))
+                return MembraneStrings.Text("已停止筛分 · 等待原侧接收余料", "Stopped · waiting to return stock");
+            if (State.Paused) return MembraneStrings.Text("筛分已暂停", "Filtration paused");
+            if (State.Applied.Allowed.Count == 0) return MembraneStrings.Text("已封闭 · 名单为空", "Sealed · empty list");
+            if (Units.Any(u => u.InFlight)) return MembraneStrings.Text("正在筛分", "Filtering");
             for (int i = 0; i < Units.Length; i++)
-                if (Plan(i, .2).HasWork) return RecentRate > 0 ? $"正在筛分 · {RecentRate:F3} kg/s" : "已就绪；等待原生输运";
+                if (Plan(i, .2).HasWork) return RecentRate > 0
+                    ? MembraneStrings.Text($"正在筛分 · {RecentRate:F3} kg/s", $"Filtering · {RecentRate:F3} kg/s")
+                    : MembraneStrings.Text("正在筛分", "Filtering");
             var reasons = new List<string>();
             for (int i = 0; i < Units.Length; i++)
             {

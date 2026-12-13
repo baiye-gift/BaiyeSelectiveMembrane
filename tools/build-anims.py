@@ -1,8 +1,3 @@
-"""Import approved generated component art, assemble editable SCML and compile KAnim.
-
-Source sheets are kept untouched. Cropping, resampling, nine-slice layout and
-alpha baking are mechanical game-asset operations, not artwork repainting.
-"""
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 import argparse, json, math, os, subprocess, xml.etree.ElementTree as E
@@ -10,15 +5,6 @@ import argparse, json, math, os, subprocess, xml.etree.ElementTree as E
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'art/source'
 SCALE = 100 / 256
-
-
-def imported(sheet, rect, size=None):
-    im = sheet.crop(rect)
-    bounds = im.getchannel('A').point(lambda a: 255 if a > 32 else 0).getbbox()
-    if not bounds:
-        raise ValueError('Empty source slot: ' + str(rect))
-    im = im.crop(bounds)
-    return im.resize(size, Image.Resampling.LANCZOS) if size else im
 
 
 class Animation:
@@ -40,7 +26,7 @@ class Animation:
         self.clips[name] = (frames, loop)
 
     def compile(self, kanimal):
-        root = E.Element('spriter_data', scml_version='1.0', generator='BaiyeMembrane', generator_version='0.1.1')
+        root = E.Element('spriter_data', scml_version='1.0', generator='BaiyeMembrane', generator_version='0.2.1')
         folder = E.SubElement(root, 'folder', id='0')
         ids = {}
         for i, (name, (im, pivot)) in enumerate(self.sprites.items()):
@@ -89,6 +75,9 @@ class Animation:
 def layer(name, sprite=None, **attrs):
     return name, sprite or name+'_0', attrs
 
+def static_parts(parts):
+    return [p for p in parts if not p[0].startswith(('flow_', 'state_'))]
+
 
 def film_variants(anim, name, im, fades=False):
     # Exporter ignores SCML object opacity; bake transition strength into alpha.
@@ -100,25 +89,37 @@ def film_variants(anim, name, im, fades=False):
 
 
 def build(kanimal):
-    hardware = Image.open(SOURCE/'hardware-sheet.png').convert('RGBA')
-    material = Image.open(SOURCE/'film-sheet.png').convert('RGBA')
-    tileframe = imported(hardware, (175, 20, 750, 560), (256, 256))
-    doorframe = imported(hardware, (885, 15, 1465, 955), (256, 512))
-    left = imported(hardware, (148, 642, 437, 704), (256, 40))
-    right = imported(hardware, (478, 642, 771, 704), (256, 40))
-    bus = imported(hardware, (475, 780, 710, 960), (64, 64))
-    status = imported(hardware, (205, 760, 315, 960), (24, 64))
-    quiet = imported(material, (30, 380, 655, 990), (256, 256))
-    passage = imported(material, (690, 105, 1235, 1140), (256, 512))
-    # Tiny functional direction glyph, a code-native icon, not painted artwork.
-    marker = Image.new('RGBA', (16, 16))
-    ImageDraw.Draw(marker).polygon([(3, 3), (13, 8), (3, 13)], fill=(159, 199, 210, 215))
+    def part(name):
+        return Image.open(SOURCE/'enamel'/(name+'.png')).convert('RGBA')
+    tileframe, doorframe, left, right, bus, status, quiet, passage, marker, hollow = map(
+        part, ('tile','door','left','right','bus','lamp','mesh','passage','arrow','outline'))
+    pause = Image.new('RGBA', (24, 24))
+    pause_draw = ImageDraw.Draw(pause)
+    pause_draw.rounded_rectangle((4, 4, 9, 20), radius=1, fill=(255, 211, 154, 245))
+    pause_draw.rounded_rectangle((15, 4, 20, 20), radius=1, fill=(255, 211, 154, 245))
+    drains = []
+    for count in range(4):
+        glyph = Image.new('RGBA', (28, 16))
+        d = ImageDraw.Draw(glyph)
+        d.rounded_rectangle((1, 2, 26, 13), radius=2, outline=(255, 181, 112, 245), width=1)
+        if count:
+            fill_right = 4 + round(19 * count / 3)
+            d.rectangle((4, 5, fill_right, 10), fill=(170, 224, 226, 235))
+        drains.append(glyph)
     tile = Animation('baiye_membrane_tile')
     film_variants(tile, 'film_quiet', quiet)
     for row, ys in enumerate([(0,64), (64,192), (192,256)]):
         for col, xs in enumerate([(0,64), (64,192), (192,256)]):
             if (row, col) != (1, 1):
                 tile.sprite(f'frame_{row}{col}_0', tileframe.crop((xs[0], ys[0], xs[1], ys[1])), (0, 1))
+                key=f'frame_{row}{col}_1'
+                if row!=1 and col!=1:
+                    joint=part('joint')
+                    if col==2: joint=joint.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+                    if row==2: joint=joint.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+                else:
+                    joint=part('rail').rotate({(1,0):0,(1,2):180,(0,1):-90,(2,1):90}[row,col],expand=True)
+                tile.sprite(key,joint,(0,1))
     tile.sprite('bus_east_0', bus.crop((0,0,32,64)))
     tile.sprite('bus_west_0', bus.crop((32,0,64,64)))
     vertical=bus.rotate(90)
@@ -127,6 +128,10 @@ def build(kanimal):
     tile.sprite('status_0', status)
     tile.sprite('flow_forward_0', marker)
     tile.sprite('flow_reverse_0', marker.transpose(Image.Transpose.FLIP_LEFT_RIGHT))
+    tile.sprite('flow_hollow_forward_0', hollow)
+    tile.sprite('flow_hollow_reverse_0', hollow.transpose(Image.Transpose.FLIP_LEFT_RIGHT))
+    tile.sprite('state_pause_0', pause)
+    for i, glyph in enumerate(drains): tile.sprite(f'state_drain_{i}_0', glyph)
     def tile_parts(mask):
         l,r,b,t = [bool(mask&bit) for bit in (1,2,4,8)]
         widths = [12.5 if l else 25, 50 + 12.5*(l+r), 12.5 if r else 25]
@@ -139,25 +144,32 @@ def build(kanimal):
             for col in range(3):
                 if (row,col)==(1,1):continue
                 pw = 128 if col==1 else 64; ph = 128 if row==1 else 64
-                parts.append(layer(f'frame_{row}{col}', x=xs[col], y=ys[row], scale_x=widths[col]/pw, scale_y=heights[row]/ph))
+                joined = (col==0 and l) or (col==2 and r) or (row==0 and t) or (row==2 and b)
+                symbol=f'frame_{row}{col}'
+                parts.append(layer(symbol,symbol+('_1' if joined else '_0'), x=xs[col], y=ys[row], scale_x=widths[col]/pw, scale_y=heights[row]/ph))
         # Each tile owns only its in-cell half. Together they form one complete
         # node, without overhang, double rendering or neighbour draw-order holes.
         if r:parts.append(layer('bus_east', x=46.48, y=50, scale_x=.22, scale_y=.22))
         if l:parts.append(layer('bus_west', x=-46.48, y=50, scale_x=.22, scale_y=.22))
         if t:parts.append(layer('bus_north', x=0, y=96.48, scale_x=.22, scale_y=.22))
         if b:parts.append(layer('bus_south', x=0, y=3.52, scale_x=.22, scale_y=.22))
-        parts += [layer('status', x=42 if not r else 46, y=52, scale_x=.33 if not r else .16, scale_y=.33),
-                  layer('flow_forward', x=36, y=28, scale_x=.22, scale_y=.22),
-                  layer('flow_reverse', x=36, y=28, scale_x=.22, scale_y=.22)]
+        parts += [layer('status', x=0, y=84, scale_x=.34, scale_y=.34),
+                  layer('flow_forward', x=0, y=50, scale_x=.44, scale_y=.44),
+                  layer('flow_reverse', x=0, y=50, scale_x=.44, scale_y=.44),
+                  layer('flow_hollow_forward', x=0, y=50, scale_x=.44, scale_y=.44),
+                  layer('flow_hollow_reverse', x=0, y=50, scale_x=.44, scale_y=.44),
+                  layer('state_pause', x=0, y=83, scale_x=.50, scale_y=.50)]
+        for i in range(4): parts.append(layer(f'state_drain_{i}', x=0, y=83, scale_x=.50, scale_y=.50))
         return parts
     for mask in range(16):tile.clip('tile_'+str(mask), [tile_parts(mask)])
-    for name in ('idle','place','off','on'):tile.clip(name,[tile_parts(0)])
-    tileicon=tile.render(tile_parts(0),100,100,pixels=1.28)
+    for name in ('idle','off','on'):tile.clip(name,[tile_parts(0)])
+    tile.clip('place',[static_parts(tile_parts(0))])
+    tileicon=tile.render(static_parts(tile_parts(0)),100,100,pixels=1.28)
     tile.sprite('ui_0',tileicon);tile.clip('ui',[[layer('ui',x=0,y=0)]])
 
     door=Animation('baiye_membrane_door')
     door.sprite('frame_0',doorframe)
-    film_variants(door,'film_quiet',quiet,fades=True)
+    film_variants(door,'film_quiet',part('door-mesh'),fades=True)
     film_variants(door,'film_passage',passage,fades=True)
     door.sprite('clamp_left_0',left,(0,.5));door.sprite('clamp_right_0',right,(1,.5))
     for symbol,im in [('join_west_lower',bus.crop((32,0,64,64))),('join_west_upper',bus.crop((32,0,64,64))),
@@ -165,41 +177,48 @@ def build(kanimal):
                       ('join_south',vertical.crop((0,0,64,32))),('join_north',vertical.crop((0,32,64,64)))]:
         door.sprite(symbol+'_0',im)
     door.sprite('status_0',status);door.sprite('flow_forward_0',marker);door.sprite('flow_reverse_0',marker.transpose(Image.Transpose.FLIP_LEFT_RIGHT))
+    door.sprite('flow_hollow_forward_0',hollow);door.sprite('flow_hollow_reverse_0',hollow.transpose(Image.Transpose.FLIP_LEFT_RIGHT));door.sprite('state_pause_0',pause)
+    for i,glyph in enumerate(drains):door.sprite(f'state_drain_{i}_0',glyph)
     def door_parts(openness):
         parts=[]
         q=round((1-openness)*5);p=round(openness*5)
-        if q:parts.append(layer('film_quiet','film_quiet_'+str(q-1),x=0,y=100,scale_x=80/256,scale_y=178/256))
+        if q:parts.append(layer('film_quiet','film_quiet_'+str(q-1),x=0,y=100,scale_x=80/256,scale_y=178/512))
         if p:parts.append(layer('film_passage','film_passage_'+str(p-1),x=0,y=100,scale_x=80/256,scale_y=178/512))
         parts.append(layer('frame',x=0,y=100,scale_x=SCALE,scale_y=SCALE))
         length=36*(1-openness)
         if length>.1:
-            parts += [layer('clamp_left',x=-36,y=100,scale_x=length/256,scale_y=.09),
-                      layer('clamp_right',x=36,y=100,scale_x=length/256,scale_y=.09)]
+            parts += [layer('clamp_left',x=-36,y=100,scale_x=length/256,scale_y=.32),
+                      layer('clamp_right',x=36,y=100,scale_x=length/256,scale_y=.32)]
         for name,x,y in [('join_west_lower',-46.48,50),('join_west_upper',-46.48,150),
                          ('join_east_lower',46.48,50),('join_east_upper',46.48,150),
                          ('join_south',0,3.52),('join_north',0,196.48)]:
             parts.append(layer(name,x=x,y=y,scale_x=.22,scale_y=.22))
-        parts += [layer('status',x=41,y=138,scale_x=.29,scale_y=.42),
-                  layer('flow_forward',x=36,y=134,scale_x=.22,scale_y=.22),
-                  layer('flow_reverse',x=36,y=134,scale_x=.22,scale_y=.22)]
+        parts += [layer('status',x=0,y=184,scale_x=.34,scale_y=.34),
+                  layer('flow_forward',x=0,y=150,scale_x=.44,scale_y=.44),
+                  layer('flow_reverse',x=0,y=150,scale_x=.44,scale_y=.44),
+                  layer('flow_hollow_forward',x=0,y=150,scale_x=.44,scale_y=.44),
+                  layer('flow_hollow_reverse',x=0,y=150,scale_x=.44,scale_y=.44),
+                  layer('state_pause',x=0,y=183,scale_x=.50,scale_y=.50)]
+        for i in range(4): parts.append(layer(f'state_drain_{i}',x=0,y=183,scale_x=.50,scale_y=.50))
         return parts
     door.clip('closed',[door_parts(0)]);door.clip('open',[door_parts(1)])
     door.clip('opening',[door_parts(i/5) for i in range(6)])
     door.clip('closing',[door_parts(1-i/5) for i in range(6)])
     def standalone(parts):return [p for p in parts if not p[0].startswith('join_')]
-    for name in ('idle','place','off','on'):door.clip(name,[standalone(door_parts(0))])
-    icon=door.render(standalone(door_parts(0)),100,200,pixels=.6)
+    for name in ('idle','off','on'):door.clip(name,[standalone(door_parts(0))])
+    door.clip('place',[static_parts(standalone(door_parts(0)))])
+    icon=door.render(static_parts(standalone(door_parts(0))),100,200,pixels=.6)
     ui=Image.new('RGBA',(128,128));ui.alpha_composite(icon,((128-icon.width)//2,4))
     door.sprite('ui_0',ui);door.clip('ui',[[layer('ui',x=0,y=0)]])
     for anim in (tile,door):anim.compile(kanimal)
     preview(tile,door,tile_parts,door_parts)
-    (ROOT/'art/import-manifest.json').write_text(json.dumps({'tile_size':[100,100],'door_size':[100,200], 'film_alpha_multiplier':.68, 'tile_masks':16, 'door_transition_frames':6, 'sources':['hardware-sheet.png','film-sheet.png'], 'anims':{a.name:list(a.clips) for a in (tile,door)}},ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+    (ROOT/'art/import-manifest.json').write_text(json.dumps({'tile_size':[100,100],'door_size':[100,200], 'film_alpha_multiplier':.68, 'tile_masks':16, 'door_transition_frames':6, 'sources':['enamel/*.svg','enamel/*.png'], 'anims':{a.name:list(a.clips) for a in (tile,door)}},ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
 
 
 def preview(tile,door,tile_parts,door_parts):
     dest=ROOT/'dist/verification';dest.mkdir(parents=True,exist_ok=True)
     # Hide both runtime-direction alternatives for the static source preview.
-    def visible(parts):return [p for p in parts if p[0] not in ('flow_forward','flow_reverse') and not p[0].startswith('join_')]
+    def visible(parts):return [p for p in static_parts(parts) if not p[0].startswith('join_')]
     canvas=Image.new('RGBA',(1080,850),(34,40,48,255));d=ImageDraw.Draw(canvas)
     font=ImageFont.truetype('C:/Windows/Fonts/msyh.ttc',22)
     d.text((25,15),'实际导出图层预览 · 非游戏截图',font=font,fill='#e2eff5')

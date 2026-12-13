@@ -71,8 +71,8 @@ namespace Baiye.SelectiveMembrane
             Color color = blockedA || blockedB ? blocked : clear;
             Line(color, first, second);
             // Preview is unconfigured/passive: both ends. Completed active: one end.
-            if (cfg == null || !cfg.Active || cfg.Direction == -1) Line(color, first + axis * .20f + normal * .13f, first, first + axis * .20f - normal * .13f);
-            if (cfg == null || !cfg.Active || cfg.Direction == 1) Line(color, second - axis * .20f + normal * .13f, second, second - axis * .20f - normal * .13f);
+            if (cfg == null || cfg.Permits(-1)) Line(color, first + axis * .20f + normal * .13f, first, first + axis * .20f - normal * .13f);
+            if (cfg == null || cfg.Permits(1)) Line(color, second - axis * .20f + normal * .13f, second, second - axis * .20f - normal * .13f);
             Outline(a, world, blockedA ? blocked : clear); Outline(b, world, blockedB ? blocked : clear);
         }
         void Outline(int cell, int world, Color color)
@@ -128,7 +128,7 @@ namespace Baiye.SelectiveMembrane
             drawer.BeginShadowBar();
             drawer.DrawText("分子筛输运轴：" + FlowGuidance.Axis(vertical), __instance.Styles_BodyText.Standard);
             drawer.NewLine(); drawer.DrawText(string.Join("；", reasons), __instance.Styles_BodyText.Standard);
-            drawer.NewLine(); drawer.DrawText("按 " + GameUtil.GetActionString(global::Action.RotateBuilding) + " 旋转；建成后选介质并启用。", __instance.Styles_BodyText.Standard);
+            drawer.NewLine(); drawer.DrawText("按 " + GameUtil.GetActionString(global::Action.RotateBuilding) + " 旋转；建成后选择物质即可。", __instance.Styles_BodyText.Standard);
             drawer.EndShadowBar(); drawer.EndDrawing();
         }
     }

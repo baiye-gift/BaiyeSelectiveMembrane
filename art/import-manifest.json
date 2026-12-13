@@ -11,8 +11,8 @@
   "tile_masks": 16,
   "door_transition_frames": 6,
   "sources": [
-    "hardware-sheet.png",
-    "film-sheet.png"
+    "enamel/*.svg",
+    "enamel/*.png"
   ],
   "anims": {
     "baiye_membrane_tile": [
@@ -33,9 +33,9 @@
       "tile_14",
       "tile_15",
       "idle",
-      "place",
       "off",
       "on",
+      "place",
       "ui"
     ],
     "baiye_membrane_door": [
@@ -44,9 +44,9 @@
       "opening",
       "closing",
       "idle",
-      "place",
       "off",
       "on",
+      "place",
       "ui"
     ]
   }

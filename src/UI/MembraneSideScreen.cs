@@ -9,41 +9,47 @@ using Baiye.SelectiveMembrane.Core;
 
 namespace Baiye.SelectiveMembrane
 {
-    // DetailsScreen owns the panel. Editing sessions belong to building
-    // instances; live refresh never rewrites text fields or the draft.
     public sealed class MembraneSideScreen : SideScreenContent
     {
         public LayoutElement ButtonTemplate;
         public LocText LabelTemplate;
         public KInputTextField InputTemplate;
         MembraneBuilding target;
-        EditSession session;
-        readonly Dictionary<int, EditSession> sessions = new Dictionary<int, EditSession>();
         readonly Dictionary<KButton, LocText> captions = new Dictionary<KButton, LocText>();
-        // Keep the complete clone root: active-only hierarchy queries cannot
-        // recover controls while DetailsScreen or the control itself is hidden.
+        readonly Dictionary<KButton, string> elementButtons = new Dictionary<KButton, string>();
         readonly Dictionary<KButton, GameObject> buttonRoots = new Dictionary<KButton, GameObject>();
-        LocText status, current, editStatus, internalInfo, networkInfo, bulkInfo, copyInfo;
-        KButton pause, mode, direction, elements, apply, undo, cancelPending, cancelDemolition, doorLock, priorityApply, bulkApply, more;
-        KInputTextField gas, liquid, priority;
-        KButton gasUnlimited, liquidUnlimited;
-        GameObject doorRoot, priorityRoot, advancedActions;
-        readonly List<KButton> sectionButtons = new List<KButton>();
-        bool showMore;
-        readonly List<GameObject> detailBodies = new List<GameObject>();
-        GameObject detailViewport;
-        LayoutElement detailSize, panelSize;
-        bool built, gasValid = true, liquidValid = true;
-        int openSection = -1;
+        bool built;
         float nextRefresh;
-        int[] bulkSnapshot;
-        MembraneSettings bulkSettings;
-        string bulkReceipt = "先预览当前网络，再应用。";
+        LocText status, current, chooserTitle;
+        readonly Dictionary<KButton,Image> markers = new Dictionary<KButton,Image>();
+        static readonly Color Mint = new Color(.48f, .96f, .82f, 1);
+        static readonly Color Amber = new Color(1f, .75f, .37f, 1);
+        KButton elements, allow, block, forward, reverse, both, pause, cancel, doorLock, gases, liquids;
+        readonly Dictionary<KButton,string> shortcuts = new Dictionary<KButton,string>();
+        static string T(string zh, string en) => MembraneStrings.Text(zh,en);
         GameObject popup;
+        MediaChooserModal chooserModal;
+        void FitChooser()
+        {
+            var canvas=GameScreenManager.Instance.ssOverlayCanvas.GetComponent<RectTransform>();
+            float width=canvas.rect.width, height=canvas.rect.height;
+            if(width<=16 || height<=16)return;
+            var rect=popup.GetComponent<RectTransform>();
+            float factor=Mathf.Min(1f,(width-16f)/400f,(height-16f)/412f);
+            factor=Mathf.Max(.2f,factor);
+            rect.localScale=new Vector3(factor,factor,1);
+            rect.sizeDelta=new Vector2(Mathf.Min(480,(width-16)/factor),Mathf.Min(500,(height-16)/factor));
+        }
+        void CancelChooser()
+        {
+            if (!string.IsNullOrEmpty(Input.compositionString)) return;
+            ClosePopup();
+            if (target!=null && target.Ready && isActiveAndEnabled)RefreshView();
+        }
         MembraneBuilding popupOwner;
-        int popupRevision;
-        HashSet<string> popupSelection;
+        HashSet<string> popupSelection => target.State.Applied.Allowed;
         KInputTextField search;
+        ScrollRect elementScroll;
         LocText selectionCount;
         GameObject elementList;
         bool liquidTab;
@@ -51,252 +57,210 @@ namespace Baiye.SelectiveMembrane
         List<Element> visibleElements = new List<Element>();
         public override bool IsValidForTarget(GameObject go) => go != null && go.GetComponent<MembraneBuilding>()?.Ready == true;
         public override int GetSideScreenSortOrder() => 90;
-        public override string GetTitle() => "分子筛设置";
+        public override string GetTitle() => MembraneStrings.Text("分子筛设置", "Membrane settings");
         public override void SetTarget(GameObject go)
         {
-            FinishEditing(); ClosePopup(); target = go?.GetComponent<MembraneBuilding>();
-            if (target == null || !target.Ready) { target = null; session = null; return; }
-            if (!sessions.TryGetValue(target.GetInstanceID(), out session)) sessions[target.GetInstanceID()] = session = new EditSession(target.State);
-            Build(); LoadFields(); bulkSnapshot = null; bulkSettings = null; bulkReceipt = "先预览当前网络，再应用。"; RefreshView();
+            ClosePopup();
+            target = go?.GetComponent<MembraneBuilding>();
+            if (target == null || !target.Ready) { target = null; return; }
+            Build(); RefreshView();
         }
-        public override void ClearTarget() { FinishEditing(); ClosePopup(); target = null; session = null; }
-        void FinishEditing() { gas?.DeactivateInputField(); liquid?.DeactivateInputField(); priority?.DeactivateInputField(); }
+        public override void ClearTarget() { ClosePopup(); target = null; }
         protected override void OnShow(bool show) { if (!show) ClosePopup(); base.OnShow(show); }
         protected override void OnCmpDisable()
         {
             // Native DetailsScreen/tab changes use SetActive, not OnShow.
-            FinishEditing(); ClosePopup(); base.OnCmpDisable();
+            ClosePopup(); base.OnCmpDisable();
         }
         protected override void OnCleanUp()
         {
-            ClosePopup(); target = null; session = null;
-            sessions.Clear(); captions.Clear(); buttonRoots.Clear();
+            ClosePopup(); target = null;
+            markers.Clear(); shortcuts.Clear(); captions.Clear(); buttonRoots.Clear(); elementButtons.Clear();
             base.OnCleanUp();
         }
         void Update()
         {
             if (target == null || !target.Ready) { ClosePopup(); return; }
             if (!isActiveAndEnabled) return;
+            if (popup != null && Time.unscaledTime >= nextRefresh) FitChooser();
             if (popup != null && popupOwner == target && Input.compositionString.Length == 0 && search.text != lastSearch) RebuildElementList();
             if (Time.unscaledTime >= nextRefresh) { nextRefresh = Time.unscaledTime + .5f; RefreshView(); }
         }
         void Build()
         {
             if (built) return;
-            panelSize = gameObject.AddOrGet<LayoutElement>(); panelSize.minWidth = 280; panelSize.preferredWidth = 280; panelSize.flexibleHeight = 0;
-            var layout = gameObject.AddOrGet<VerticalLayoutGroup>(); ConfigureLayout(layout, 4); layout.padding = new RectOffset(8, 8, 6, 6);
-            status = Label(gameObject, 48); current = Label(gameObject, 24);
+            var size = gameObject.AddOrGet<LayoutElement>();
+            size.minWidth = size.preferredWidth = 280; size.flexibleHeight = 0;
+            var layout = gameObject.AddOrGet<VerticalLayoutGroup>();
+            ConfigureLayout(layout, 4); layout.padding = new RectOffset(8, 8, 6, 6);
+            var readout = Group(gameObject,"Membrane status");
+            var background = readout.AddOrGet<Image>();
+            background.color = new Color(.18f,.20f,.26f,1);
+            background.raycastTarget = false;
+            var header = readout.GetComponent<VerticalLayoutGroup>();
+            header.padding = new RectOffset(10,10,6,6);
+            header.spacing = 1;
+            status = Label(readout, 22);
+            status.fontStyle = TMPro.FontStyles.Bold;
+            current = Label(readout, 20);
+            current.color = Color.white;
+            current.fontSize = 14;
+            var rules = Row(gameObject);
+            allow = Button(rules, () => Change(c => c.BlockList = false));
+            block = Button(rules, () => Change(c => c.BlockList = true));
+
+            var quick = Row(gameObject);
+            foreach (var id in new[] { "Oxygen", "Hydrogen", "Water" })
+                shortcuts.Add(Button(quick, () => ToggleElement(id)), id);
             elements = Button(gameObject, OpenElements);
-            var controls = Row(gameObject);
-            mode = Button(controls, () => QuickChange(cfg => cfg.Active = !cfg.Active));
-            pause = Button(controls, () => target.Pause());
-            direction = Button(gameObject, () => QuickChange(cfg => cfg.Direction *= -1));
-            cancelPending = Button(gameObject, () => { target.State.CancelPending(); session.Reset(target.State); LoadFields(); });
-            cancelDemolition = Button(gameObject, () => target.CancelDemolition());
-            doorRoot = Group(gameObject, "Door"); doorLock = Button(doorRoot, () => target.GetComponent<MembraneDoor>()?.ToggleLock());
-            more = Button(gameObject, () => { showMore = !showMore; if (openSection < 0) openSection = 1; RefreshFolds(); });
-            detailViewport = new GameObject("DetailsViewport", typeof(RectTransform), typeof(Image), typeof(RectMask2D), typeof(ScrollRect), typeof(LayoutElement));
-            detailViewport.layer = gameObject.layer; detailViewport.transform.SetParent(transform, false);
-            detailViewport.GetComponent<Image>().color = Color.clear;
-            detailSize = detailViewport.GetComponent<LayoutElement>();
-            var content = Group(detailViewport, "Details"); var cr = content.GetComponent<RectTransform>();
-            cr.anchorMin = new Vector2(0, 1); cr.anchorMax = Vector2.one; cr.pivot = new Vector2(.5f, 1); cr.sizeDelta = Vector2.zero;
-            content.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-            var scroll = detailViewport.GetComponent<ScrollRect>(); scroll.viewport = detailViewport.GetComponent<RectTransform>(); scroll.content = cr; scroll.horizontal = false; scroll.vertical = true; scroll.movementType = ScrollRect.MovementType.Clamped;
-            string[] sections = { "缓存", "上限", "供电", "批量" };
-            var tabs = Row(content);
-            for (int i = 0; i < sections.Length; i++)
-            {
-                int index = i;
-                var button = Button(tabs, () => { openSection = index; RefreshFolds(); });
-                sectionButtons.Add(button); Caption(button, sections[i], true);
-                var body = Group(content, sections[i]); detailBodies.Add(body); body.SetActive(false);
-            }
-            internalInfo = Label(detailBodies[0], 70);
-            gasUnlimited = Button(detailBodies[1], () => { session.Draft.GasLimit = session.Draft.GasLimit.HasValue ? (double?)null : 0; ParseLimit(session.GasText, false); });
-            gas = InputField(detailBodies[1], text => ParseLimit(text, false));
-            liquidUnlimited = Button(detailBodies[1], () => { session.Draft.LiquidLimit = session.Draft.LiquidLimit.HasValue ? (double?)null : 0; ParseLimit(session.LiquidText, true); });
-            liquid = InputField(detailBodies[1], text => ParseLimit(text, true));
-            Label(detailBodies[1], 36).SetText("目标上限：kg/格；0 为明确禁止新增介质。\n输入须为有限非负数。库存会按旧配置排空。");
-            editStatus = Label(detailBodies[1], 40);
-            advancedActions = Row(detailBodies[1]);
-            apply = Button(advancedActions, CommitDraft); undo = Button(advancedActions, () => { session.Reset(target.State); LoadFields(); });
-            networkInfo = Label(detailBodies[2], 90);
-            priorityRoot = Group(detailBodies[2], "EntryPriority");
-            Label(priorityRoot, 24).SetText("此建筑入口优先级（1—9，9 最高）");
-            priority = InputField(priorityRoot, text => { session.PriorityText = text; RefreshView(); });
-            priorityApply = Button(priorityRoot, () => { if (int.TryParse(priority.text, out int value) && value >= 1 && value <= 9) target.State.InputPriority = value; });
-            copyInfo = Label(detailBodies[2], 34);
-            var preview = Button(detailBodies[3], PreviewNetwork); Caption(preview, "预览当前网络目标", true);
-            bulkInfo = Label(detailBodies[3], 75); bulkApply = Button(detailBodies[3], ApplyNetwork);
-            RefreshFolds();
-            // Input activation can emit callbacks during construction.
+            var directions = Row(gameObject);
+            reverse = Button(directions, () => Change(c => c.Direction = -1));
+            both = Button(directions, () => Change(c => c.Direction = 0));
+            forward = Button(directions, () => Change(c => c.Direction = 1));
+            var actions = Row(gameObject);
+            pause = Button(actions, () => target.Pause());
+            doorLock = Button(actions, () => target.GetComponent<MembraneDoor>()?.ToggleLock());
+            cancel = Button(gameObject, () => target.CancelDemolition());
             built = true;
         }
-        void ParseLimit(string text, bool isLiquid)
+        bool CanEdit => built && target != null && target.Ready && !target.State.Demolishing;
+        void Change(System.Action<MembraneSettings> edit)
         {
-            if (target == null || session == null) return;
-            if (isLiquid) session.LiquidText = text; else session.GasText = text;
-            bool valid = MembraneSettings.TryLimit(text, CultureInfo.CurrentCulture, out double value);
-            if (isLiquid) { liquidValid = valid || !session.Draft.LiquidLimit.HasValue; if (valid && session.Draft.LiquidLimit.HasValue) session.Draft.LiquidLimit = value; }
-            else { gasValid = valid || !session.Draft.GasLimit.HasValue; if (valid && session.Draft.GasLimit.HasValue) session.Draft.GasLimit = value; }
-            RefreshView();
+            if (!CanEdit || (popup != null && popupOwner != target)) return;
+            var next = target.State.Applied.Clone();
+            edit(next);
+            target.Apply(next);
         }
-        void LoadFields()
+        void ToggleElement(string id)
         {
-            gasValid = !session.Draft.GasLimit.HasValue || MembraneSettings.TryLimit(session.GasText, CultureInfo.CurrentCulture, out _);
-            liquidValid = !session.Draft.LiquidLimit.HasValue || MembraneSettings.TryLimit(session.LiquidText, CultureInfo.CurrentCulture, out _);
-            gas.SetTextWithoutNotify(session.GasText); liquid.SetTextWithoutNotify(session.LiquidText);
-            priority.SetTextWithoutNotify(session.PriorityText);
+            Change(c => { if (!c.Allowed.Add(id)) c.Allowed.Remove(id); });
         }
-        bool CanEdit => built && target != null && target.Ready && session != null && target.State.Pending == null && !target.State.Demolishing;
-        bool ValidDraft => (!session.Draft.GasLimit.HasValue || MembraneSettings.TryLimit(gas.text, CultureInfo.CurrentCulture, out _)) && (!session.Draft.LiquidLimit.HasValue || MembraneSettings.TryLimit(liquid.text, CultureInfo.CurrentCulture, out _)) && session.Draft.Valid && Input.compositionString.Length == 0;
-        void CommitDraft()
+        // Place the rule indicator above the cloned button skin without
+        // participating in layout, pointer events or keyboard navigation.
+        void Mark(KButton button, bool selected, bool warning = false)
         {
-            if (target == null || session == null) return;
-            if (session.ObserveAdvanced(target.State)) LoadFields();
-            if (!CanEdit || !ValidDraft || session.Stale) return;
-            CaptureLimitFields();
-            var cfg = target.State.Applied.Clone();
-            cfg.GasLimit = session.Draft.GasLimit; cfg.LiquidLimit = session.Draft.LiquidLimit;
-            if (target.Apply(cfg)) { session.Reset(target.State); LoadFields(); }
-        }
-        void QuickChange(System.Action<MembraneSettings> change)
-        {
-            if (!CanEdit || Input.compositionString.Length != 0) return;
-            if (session.ObserveAdvanced(target.State)) LoadFields();
-            if (SettingsCommands.Quick(target.State, target.Units, change)) session.ObserveAdvanced(target.State);
-        }
-        void CaptureLimitFields()
-        {
-            if (session.Draft.GasLimit.HasValue) { MembraneSettings.TryLimit(gas.text, CultureInfo.CurrentCulture, out double value); session.Draft.GasLimit = value; }
-            if (session.Draft.LiquidLimit.HasValue) { MembraneSettings.TryLimit(liquid.text, CultureInfo.CurrentCulture, out double value); session.Draft.LiquidLimit = value; }
-        }
-        void PreviewNetwork()
-        {
-            if (target == null || session == null) return;
-            if (session.ObserveAdvanced(target.State)) LoadFields();
-            if (!CanEdit || !ValidDraft || session.Stale || target.Network == null) return;
-            CaptureLimitFields();
-            bulkSnapshot = target.Network.Buildings.Where(b => b.Ready).Select(b => b.GetInstanceID()).ToArray();
-            bulkSettings = session.Draft.Clone();
-            bulkReceipt = $"固定目标 {bulkSnapshot.Length} 座；{target.Network.UnitCount} 个处理单元。\n模式：{(bulkSettings.Active ? "主动" : "被动")}；白名单 {bulkSettings.Allowed.Count} 项。\n不同轴向保留各自原方向。";
-        }
-        void ApplyNetwork()
-        {
-            if (bulkSnapshot == null || bulkSettings == null) return;
-            int applied = 0, waiting = 0, skipped = 0;
-            bool vertical = target.Vertical;
-            foreach (int id in bulkSnapshot)
+            if (!markers.TryGetValue(button, out var bar))
             {
-                if (!MembraneNetworks.Buildings.TryGetValue(id, out var building) || !building.Ready || building.State.Pending != null || building.State.Demolishing) { skipped++; continue; }
-                var cfg = bulkSettings.Clone(); if (building.Vertical != vertical) cfg.Direction = building.State.Applied.Direction;
-                if (!building.Apply(cfg)) { skipped++; continue; }
-                if (building.State.Pending != null) waiting++; else applied++;
+                if (!selected) return;
+                var go = new GameObject("Selection", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
+                go.layer = button.gameObject.layer;
+                go.transform.SetParent(button.transform, false);
+                go.GetComponent<LayoutElement>().ignoreLayout = true;
+                bar = go.GetComponent<Image>();
+                bar.raycastTarget = false;
+                var rect = bar.rectTransform;
+                rect.anchorMin = new Vector2(.09f,0);
+                rect.anchorMax = new Vector2(.91f,0);
+                rect.offsetMin = new Vector2(0,2);
+                rect.offsetMax = new Vector2(0,5);
+                markers.Add(button,bar);
             }
-            bulkReceipt = $"已应用 {applied}；等待排空 {waiting}；跳过 {skipped}。\n预览后新增建筑未纳入本次应用。";
-            bulkSnapshot = null; bulkSettings = null; if (session.ObserveAdvanced(target.State)) LoadFields();
+            bar.color = warning ? Amber : Mint;
+            bar.enabled = selected;
         }
-        string DirectionName(MembraneSettings cfg) => target.Vertical ? (cfg.Direction == 1 ? "向上" : "向下") : (cfg.Direction == 1 ? "向右" : "向左");
+        void Choice(KButton button, string text, bool selected)
+        {
+            Mark(button, selected, button == block);
+            Caption(button, text, CanEdit && !selected);
+        }
         void RefreshView()
         {
-            if (!built || target == null || !target.Ready || session == null) return;
-            if (session.ObserveAdvanced(target.State)) LoadFields();
+            if (!built || target == null || !target.Ready) return;
+            var cfg = target.State.Applied;
+            status.color = target.State.Paused || target.State.Demolishing || cfg.Allowed.Count == 0 ? Amber : Mint;
             status.SetText(target.Status());
-            var live = target.State.Pending ?? target.State.Applied;
-            current.SetText(FlowGuidance.Axis(target.Vertical) + " · " + (target.State.Applied.Active ? "主动（需供电）" : "被动（无需电）"));
-            Caption(pause, target.State.Paused ? "恢复" : "暂停", true);
-            Caption(mode, "模式：" + (live.Active ? "主动" : "被动"), CanEdit);
-            buttonRoots[direction].SetActive(live.Active);
-            Caption(direction, "方向：" + DirectionName(live) + " [切换]", CanEdit);
-            string names = string.Join("、", live.Allowed.Take(2).Select(ElementName));
-            Caption(elements, "允许：" + (names.Length == 0 ? "选择介质" : names) + (live.Allowed.Count > 2 ? $" +{live.Allowed.Count - 2}" : "") + " [更改]", CanEdit);
-            bool dirty = session.AdvancedDirty;
-            Caption(apply, "保存上限", CanEdit && ValidDraft && !session.Stale && dirty);
-            Caption(undo, session.Stale ? "重新载入上限" : "撤销上限修改", session.Stale || CanEdit && (dirty || !ValidDraft));
-            advancedActions.SetActive(dirty || session.Stale || !ValidDraft);
-            editStatus.SetText(session.Stale ? "上限被外部修改；重新载入后编辑。" : !ValidDraft ? "数值无效；请输入有限非负数。" : dirty ? "上限尚未保存；其他操作不会提交这些数值。" : "常用设置直接生效；这里只保存上限。");
-            buttonRoots[cancelPending].SetActive(target.State.Pending != null);
-            Caption(cancelPending, "取消待应用配置", target.State.Pending != null);
-            buttonRoots[cancelDemolition].SetActive(target.State.Demolishing);
-            Caption(cancelDemolition, "取消拆除并保留库存", target.State.Demolishing);
-            var door = target.GetComponent<MembraneDoor>(); doorRoot.SetActive(door != null);
-            if (door != null) Caption(doorLock, (door.ManualLock ? "手动锁定 [解除]" : "自动通行 [锁定]") + " · " + (!door.Wired ? "未接自动化" : door.AutomationAllows ? "绿" : "红"), true);
-            internalInfo.SetText(string.Join("\n", target.Units.Select((u, i) => (target.Units.Length == 1 ? "单元" : target.Vertical ? (i == 0 ? "左单元" : "右单元") : (i == 0 ? "下单元" : "上单元")) + "：" + (u.Element == null ? "空" : ElementName(u.Element) + $" {u.Mass:F4}/{u.Capacity:G} kg") + (u.InFlight ? " · 转移中" : ""))));
-            Caption(gasUnlimited, "气体目标上限：" + (session.Draft.GasLimit.HasValue ? "有限 [改为无限制]" : "无限制 [启用上限]"), CanEdit);
-            Caption(liquidUnlimited, "液体目标上限：" + (session.Draft.LiquidLimit.HasValue ? "有限 [改为无限制]" : "无限制 [启用上限]"), CanEdit);
-            gas.interactable = CanEdit && popup == null && session.Draft.GasLimit.HasValue; liquid.interactable = CanEdit && popup == null && session.Draft.LiquidLimit.HasValue;
-            priority.interactable = popup == null;
-            var network = target.Network;
-            networkInfo.SetText(network == null ? "网络尚未就绪" : $"建筑 {network.Buildings.Length}；单元 {network.UnitCount}\n需求 {network.Demand:F0} W；实际支付 {network.Paid / .2:F1} W\n工作比例 {network.Fraction:P0}；近 5 秒交付 {target.RecentRate:F4} kg/s\n主入口格 {network.Election.CurrentCell}；独立电路 {network.Candidates.Length}");
-            priorityRoot.SetActive(target.Inputs.Any(i => Game.Instance.circuitManager.GetCircuitID(i.PowerCell) != ushort.MaxValue));
-            Caption(priorityApply, "应用入口优先级", int.TryParse(priority.text, out int p) && p >= 1 && p <= 9 && p != target.State.InputPriority);
-            copyInfo.SetText(target.LastCopyResult);
-            bulkInfo.SetText(bulkReceipt); Caption(bulkApply, "应用到预览中的建筑", bulkSnapshot != null);
-            Caption(more, showMore ? "收起更多设置" : "更多设置", true);
-            Resize();
+            Choice(allow,T("允许通过","Allow"),!cfg.BlockList);
+            Choice(block,T("禁止通过","Block"),cfg.BlockList);
+            string names = string.Join("、",cfg.Allowed.OrderBy(x=>x).Take(3).Select(ElementName));
+            if (cfg.Allowed.Count > 3) names += T($" 等 {cfg.Allowed.Count} 种",$" +{cfg.Allowed.Count-3}");
+            current.SetText(cfg.Allowed.Count == 0 ? (cfg.BlockList ? T("选择要拦截的物质","Choose what to block") : T("选择要放行的物质","Choose what to allow"))
+                : (cfg.BlockList ? T("拦截 ","Block ") : T("放行 ","Allow ")) + names);
+            foreach (var pair in shortcuts)
+            {
+                Mark(pair.Key,cfg.Allowed.Contains(pair.Value),cfg.BlockList);
+                Caption(pair.Key, ElementName(pair.Value), CanEdit);
+            }
+            Caption(elements,T("更多物质…","More elements…"),CanEdit);
+            Choice(reverse,target.Vertical ? T("↓ 向下","↓ Down") : T("← 向左","← Left"),cfg.Direction == -1);
+            Choice(both,target.Vertical ? T("↕ 双向","↕ Both") : T("↔ 双向","↔ Both"),cfg.Direction == 0);
+            Choice(forward,target.Vertical ? T("↑ 向上","↑ Up") : T("→ 向右","→ Right"),cfg.Direction == 1);
+            buttonRoots[pause].SetActive(CanEdit);
+            Caption(pause,target.State.Paused ? T("恢复筛分","Resume") : T("暂停筛分","Pause"),CanEdit);
+            var door = target.GetComponent<MembraneDoor>();
+            buttonRoots[doorLock].SetActive(door != null && CanEdit);
+            if (door != null)
+                Caption(doorLock, door.ManualLock ? T("解除手动门锁","Unlock door")
+                    : !door.AutomationAllows ? T("自动化锁门","Locked by automation") : T("锁门","Lock door"),
+                    CanEdit && (door.ManualLock || door.AutomationAllows));
+            buttonRoots[cancel].SetActive(target.State.Demolishing);
+            Caption(cancel,T("取消拆除","Cancel demolition"),target.State.Demolishing);
+            if (popup != null)
+            {
+                if (!CanEdit || popupOwner != target) ClosePopup();
+                else if (displayedRevision != target.State.Revision) RefreshElementRows();
+            }
         }
-        void RefreshFolds()
-        {
-            for (int i = 0; i < detailBodies.Count; i++) detailBodies[i].SetActive(openSection == i);
-            detailViewport.SetActive(showMore);
-            string[] names = { "缓存", "上限", "供电", "批量" };
-            for (int i = 0; i < sectionButtons.Count; i++) Caption(sectionButtons[i], (openSection == i ? "· " : "") + names[i], true);
-            Resize();
-        }
-        void Resize()
-        {
-            if (panelSize == null) return;
-            var scaler = GameScreenManager.Instance.ssOverlayCanvas.GetComponent<KCanvasScaler>();
-            float scale = scaler == null ? 1 : Mathf.Max(.01f, scaler.GetCanvasScale());
-            float maxDetails = Mathf.Clamp(Screen.height / scale - 410, 140, 260);
-            detailSize.minHeight = detailSize.preferredHeight = maxDetails;
-            panelSize.preferredHeight = -1; panelSize.minHeight = 0;
-            LayoutRebuilder.MarkLayoutForRebuild(GetComponent<RectTransform>());
-        }
+        int displayedRevision;
         void OpenElements()
         {
             if (!CanEdit || popup != null) return;
-            popupOwner = target; popupRevision = target.State.Revision; popupSelection = new HashSet<string>(target.State.Applied.Allowed);
+            popupOwner = target;
+            liquidTab = false;
+            var root=new GameObject("MembraneModal",typeof(RectTransform),typeof(Canvas),typeof(GraphicRaycaster));
+            root.SetActive(false); root.layer=gameObject.layer;
+            root.transform.SetParent(GameScreenManager.Instance.ssOverlayCanvas.transform,false);
+            var frame=root.GetComponent<RectTransform>();
+            frame.anchorMin=Vector2.zero;frame.anchorMax=Vector2.one;frame.offsetMin=frame.offsetMax=Vector2.zero;
+            var canvas=root.GetComponent<Canvas>();canvas.overrideSorting=true;canvas.sortingOrder=32000;
+            chooserModal=root.AddComponent<MediaChooserModal>();
+            chooserModal.Cancel=CancelChooser;
+            chooserModal.Dismissed=()=>{ chooserModal=null; ClosePopup(); };
+            var backdrop=new GameObject("Dismiss chooser",typeof(RectTransform),typeof(Image),typeof(UnityEngine.UI.Button));
+            backdrop.layer=root.layer;backdrop.transform.SetParent(frame,false);
+            var fill=backdrop.GetComponent<RectTransform>();
+            fill.anchorMin=Vector2.zero;fill.anchorMax=Vector2.one;fill.offsetMin=fill.offsetMax=Vector2.zero;
+            backdrop.GetComponent<Image>().color=new Color(0,0,0,.50f);
+            backdrop.GetComponent<UnityEngine.UI.Button>().onClick.AddListener(CancelChooser);
             popup = new GameObject("MembraneElementChooser", typeof(RectTransform), typeof(Image), typeof(VerticalLayoutGroup));
-            popup.layer = gameObject.layer; popup.transform.SetParent(GameScreenManager.Instance.ssOverlayCanvas.transform, false);
+            popup.layer = gameObject.layer; popup.transform.SetParent(frame, false);
             var r = popup.GetComponent<RectTransform>(); r.anchorMin = r.anchorMax = new Vector2(.5f, .5f); r.pivot = new Vector2(.5f, .5f);
-            var scaler = GameScreenManager.Instance.ssOverlayCanvas.GetComponent<KCanvasScaler>(); float scale = scaler == null ? 1 : Mathf.Max(.01f, scaler.GetCanvasScale());
-            r.sizeDelta = new Vector2(Mathf.Min(480, Screen.width / scale - 40), Mathf.Min(500, Screen.height / scale - 60));
+            FitChooser();
             popup.GetComponent<Image>().color = new Color(.16f, .17f, .22f, 1);
             var layout = popup.GetComponent<VerticalLayoutGroup>(); ConfigureLayout(layout, 6); layout.padding = new RectOffset(12, 12, 12, 12);
-            Label(popup, 25).SetText("选择允许通过的介质");
+            chooserTitle = Label(popup, 26);
+            chooserTitle.fontStyle = TMPro.FontStyles.Bold;
+            chooserTitle.fontSize = 18;
             var tabs = Row(popup);
-            var gases = Button(tabs, () => { liquidTab = false; RebuildElementList(); }); Caption(gases, "气体", true);
-            var liquids = Button(tabs, () => { liquidTab = true; RebuildElementList(); }); Caption(liquids, "液体", true);
-            search = InputField(popup, _ => { }); search.SetTextWithoutNotify("");
-            var clearSearch = Button(tabs, () => { search.SetTextWithoutNotify(""); RebuildElementList(); search.Select(); search.ActivateInputField(); }); Caption(clearSearch, "清搜索", true);
+            gases = Button(tabs, () => { liquidTab = false; RebuildElementList(); });
+            liquids = Button(tabs, () => { liquidTab = true; RebuildElementList(); });
+            var searchRow = Row(popup);
+            search = InputField(searchRow, _ => { }); search.SetTextWithoutNotify("");
+            var clearSearch = Button(searchRow, () => { search.SetTextWithoutNotify(""); RebuildElementList(); search.Select(); search.ActivateInputField(); }); Caption(clearSearch, T("清除搜索", "Clear"), true);
+            var clearSize = buttonRoots[clearSearch].GetComponent<LayoutElement>();
+            clearSize.minWidth = clearSize.preferredWidth = 86;
+            clearSize.flexibleWidth = 0;
+            if (search.placeholder is TMPro.TMP_Text hint) hint.text = T("按名称搜索","Search by name");
             var listViewport = new GameObject("ElementListViewport", typeof(RectTransform), typeof(Image), typeof(RectMask2D), typeof(ScrollRect), typeof(LayoutElement));
             listViewport.layer = gameObject.layer; listViewport.transform.SetParent(popup.transform, false); listViewport.GetComponent<Image>().color = Color.clear;
             var size = listViewport.GetComponent<LayoutElement>(); size.minHeight = 90; size.flexibleHeight = 1;
             elementList = Group(listViewport, "Elements"); var cr = elementList.GetComponent<RectTransform>(); cr.anchorMin = new Vector2(0, 1); cr.anchorMax = Vector2.one; cr.pivot = new Vector2(.5f, 1); cr.sizeDelta = Vector2.zero;
             elementList.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-            var scroll = listViewport.GetComponent<ScrollRect>(); scroll.viewport = listViewport.GetComponent<RectTransform>(); scroll.content = cr; scroll.horizontal = false; scroll.vertical = true; scroll.movementType = ScrollRect.MovementType.Clamped;
+            var scroll = listViewport.GetComponent<ScrollRect>(); elementScroll = scroll; scroll.viewport = listViewport.GetComponent<RectTransform>(); scroll.content = cr; scroll.horizontal = false; scroll.vertical = true; scroll.movementType = ScrollRect.MovementType.Clamped;
             selectionCount = Label(popup, 28);
-            var selectionActions = Row(popup);
-            var select = Button(selectionActions, () => { foreach (var e in visibleElements) popupSelection.Add(e.id.ToString()); RebuildElementList(); }); Caption(select, "选择当前列表", true);
-            var clear = Button(selectionActions, () => { foreach (var e in visibleElements) popupSelection.Remove(e.id.ToString()); RebuildElementList(); }); Caption(clear, "清除当前列表", true);
             var footer = Row(popup);
-            var use = Button(footer, ConfirmElements); Caption(use, "确认并启用", true);
-            var cancel = Button(footer, ClosePopup); Caption(cancel, "取消选择", true);
+            var clear = Button(footer, () => Change(c => c.Allowed.Clear()));
+            Caption(clear,T("清空并封闭","Clear and seal"),true);
+            var close = Button(footer,ClosePopup);
+            Caption(close,T("关闭","Close"),true);
+            root.SetActive(true);chooserModal.Activate();
             RebuildElementList(); search.Select(); search.ActivateInputField();
-        }
-        void ConfirmElements()
-        {
-            if (popupOwner != target || !CanEdit || Input.compositionString.Length != 0) return;
-            if (popupRevision != target.State.Revision) { selectionCount.SetText("配置已被其他操作修改；取消后重新选择介质。"); return; }
-            if (session.ObserveAdvanced(target.State)) LoadFields();
-            if (SettingsCommands.Quick(target.State, target.Units, cfg => cfg.Allowed = new HashSet<string>(popupSelection)))
-            { session.ObserveAdvanced(target.State); ClosePopup(); }
         }
         void RebuildElementList()
         {
             if (popup == null || popupOwner != target) return;
+
+            Choice(gases,T("气体","Gases"),!liquidTab);
+            Choice(liquids,T("液体","Liquids"),liquidTab);
             lastSearch = search.text;
             foreach (Transform child in elementList.transform)
             {
@@ -304,17 +268,38 @@ namespace Baiye.SelectiveMembrane
                 child.gameObject.SetActive(false); Destroy(child.gameObject);
             }
             visibleElements = ElementLoader.elements.Where(e => liquidTab ? e.IsLiquid : e.IsGas).Where(e => e.id != SimHashes.Vacuum)
-                .Where(e => popupSelection.Contains(e.id.ToString()) || DiscoveredResources.Instance?.IsDiscovered(e.tag) == true)
-                .Where(e => ElementName(e.id.ToString()).IndexOf(lastSearch, StringComparison.CurrentCultureIgnoreCase) >= 0 || e.id.ToString().IndexOf(lastSearch, StringComparison.OrdinalIgnoreCase) >= 0).OrderBy(e => ElementName(e.id.ToString())).ToList();
+                .Where(e => ElementName(e.id.ToString()).IndexOf(lastSearch, StringComparison.CurrentCultureIgnoreCase) >= 0 || e.id.ToString().IndexOf(lastSearch, StringComparison.OrdinalIgnoreCase) >= 0).OrderByDescending(e => popupSelection.Contains(e.id.ToString())).ThenByDescending(e => DiscoveredResources.Instance?.IsDiscovered(e.tag) == true).ThenBy(e => ElementName(e.id.ToString())).ToList();
             foreach (var element in visibleElements)
             {
                 string id = element.id.ToString();
-                var b = Button(elementList, () => { if (popupOwner != target) return; if (!popupSelection.Add(id)) popupSelection.Remove(id); RebuildElementList(); });
-                Caption(b, (popupSelection.Contains(id) ? "[已选] " : "[未选] ") + ElementName(id), true);
+                KButton b = null;
+                b = Button(elementList, () => { if (popupOwner != target) return; ToggleElement(id); });
+                elementButtons[b] = id;
+                RefreshElementRow(b, id);
             }
-            if (visibleElements.Count == 0) Label(elementList, 36).SetText("当前列表没有匹配介质");
-            int unavailable = popupSelection.Count(id => !ElementLoader.elements.Any(e => e.id.ToString() == id));
-            selectionCount.SetText($"已选 {popupSelection.Count}；当前列表 {visibleElements.Count}" + (unavailable > 0 ? $"；不可用记录 {unavailable}（保留）" : ""));
+            if (visibleElements.Count == 0) Label(elementList, 36).SetText(MembraneStrings.Text("当前列表没有匹配介质", "No matching media in this list"));
+            RefreshElementCount();
+            if (elementScroll != null) elementScroll.verticalNormalizedPosition = 1f;
+        }
+        void RefreshElementRows()
+        {
+            foreach (var pair in elementButtons.ToArray()) if (pair.Key != null) RefreshElementRow(pair.Key, pair.Value);
+            RefreshElementCount();
+        }
+        void RefreshElementRow(KButton button, string id)
+        {
+            bool selected = popupSelection.Contains(id);
+            Mark(button,selected,target.State.Applied.BlockList);
+            Caption(button, ElementName(id) + (selected ? T("  ·  已选","  ·  Selected") : ""), true);
+        }
+        void RefreshElementCount()
+        {
+            displayedRevision = target.State.Revision;
+            bool blocking = target.State.Applied.BlockList;
+            chooserTitle.color = blocking ? Amber : Mint;
+            chooserTitle.SetText(blocking ? T("选择要拦截的物质","Choose what to block") : T("选择要放行的物质","Choose what to allow"));
+            string rule = blocking ? T("拦截","Blocked") : T("放行","Allowed");
+            selectionCount.SetText(popupSelection.Count == 0 ? T("未选择 · 已封闭","Empty · sealed") : rule + " · " + popupSelection.Count + T(" 种    点选即生效","    Applied immediately"));
         }
         void ClosePopup()
         {
@@ -322,14 +307,18 @@ namespace Baiye.SelectiveMembrane
             // Release per-popup bindings before destruction, including rows
             // that have been filtered out during the current frame.
             foreach (var b in captions.Keys.Where(b => b != null && b.transform.IsChildOf(popup.transform)).ToArray()) ForgetButton(b);
-            popup.SetActive(false); Destroy(popup); popup = null; popupOwner = null; popupSelection = null;
+            search?.DeactivateInputField();
+            var modal=chooserModal;chooserModal=null;
+            popup.SetActive(false); popup = null; popupOwner = null;
+            elementScroll=null;search=null;elementList=null;elementButtons.Clear();
+            if(modal!=null){ modal.Cancel=null; modal.Dismissed=null; modal.Deactivate(); }
             if (elements != null && elements.gameObject.activeInHierarchy) UnityEngine.EventSystems.EventSystem.current?.SetSelectedGameObject(elements.gameObject);
         }
-        void ForgetButton(KButton button) { captions.Remove(button); buttonRoots.Remove(button); }
+        void ForgetButton(KButton button) { markers.Remove(button); captions.Remove(button); buttonRoots.Remove(button); elementButtons.Remove(button); }
         static string ElementName(string id)
         {
             var element = ElementLoader.elements.FirstOrDefault(e => e.id.ToString() == id);
-            return element == null ? id + "（不可用）" : global::STRINGS.UI.StripLinkFormatting(element.name);
+            return element == null ? id + MembraneStrings.Text("（不可用）", " (unavailable)") : global::STRINGS.UI.StripLinkFormatting(element.name);
         }
         static void ConfigureLayout(VerticalLayoutGroup layout, int spacing)
         { layout.spacing = spacing; layout.childControlWidth = true; layout.childControlHeight = true; layout.childForceExpandWidth = true; layout.childForceExpandHeight = false; }
@@ -353,7 +342,7 @@ namespace Baiye.SelectiveMembrane
             captions[button] = go.GetComponentInChildren<LocText>(true); captions[button].fontSize = 15;
             buttonRoots[button] = go;
             var popupAtBind = popup; bool popupButton = popup != null && go.transform.IsChildOf(popup.transform);
-            button.ClearOnClick(); button.onClick += () => { if (!built || go == null || !go.activeInHierarchy || target == null || !target.Ready || session == null || (popupButton && popup != popupAtBind) || (!popupButton && popup != null)) return; action(); RefreshView(); }; return button;
+            button.ClearOnClick(); button.onClick += () => { if (!built || go == null || !go.activeInHierarchy || target == null || !target.Ready || (popupButton && popup != popupAtBind) || (!popupButton && popup != null)) return; action(); RefreshView(); }; return button;
         }
         void Caption(KButton button, string text, bool enabled) { captions[button].SetText(text); button.isInteractable = enabled && (popup == null || button.transform.IsChildOf(popup.transform)); button.GetComponentInChildren<ToolTip>(true)?.SetSimpleTooltip(text); }
         KInputTextField InputField(GameObject parent, System.Action<string> change)
@@ -366,8 +355,8 @@ namespace Baiye.SelectiveMembrane
             var l = go.AddOrGet<LayoutElement>(); l.minHeight = l.preferredHeight = 34; l.minWidth = 0; l.flexibleWidth = 1; l.ignoreLayout = false;
             var owner = go.AddComponent<MembraneTextInput>(); AccessTools.Field(typeof(KInputField), "inputField").SetValue(owner, field);
             owner.activateOnSpawn = true;
-            field.onValueChanged.AddListener(text => { if (built && target != null && target.Ready && session != null && Input.compositionString.Length == 0) change(text); });
-            field.onEndEdit.AddListener(text => { if (built && target != null && target.Ready && session != null && Input.compositionString.Length == 0) change(text); });
+            field.onValueChanged.AddListener(text => { if (built && target != null && target.Ready && Input.compositionString.Length == 0) change(text); });
+            field.onEndEdit.AddListener(text => { if (built && target != null && target.Ready && Input.compositionString.Length == 0) change(text); });
             go.SetActive(true); return field;
         }
     }

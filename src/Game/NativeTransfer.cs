@@ -36,7 +36,7 @@ namespace Baiye.SelectiveMembrane
             if (!source.Valid || source.Solid || source.Element != plan.Element || source.World != Read(plan.Target).World) return;
             var element = Resolve(plan.Element);
             if (element == null) return;
-            if (plan.Passive && !Passive.Claim(ledger, plan.Source, plan.Target)) return;
+            if (!Passive.Claim(ledger, plan.Source, plan.Target)) return;
             float amount = NativeAmount(Math.Min(plan.Intake, source.Mass));
             long id = ledger.BeginIntake(plan.Element, plan.Phase, amount, plan.Source, plan.Target, Grid.DiseaseIdx[plan.Source]);
             if (id == 0) { Passive.Settle(ledger); return; }

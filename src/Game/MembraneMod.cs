@@ -22,7 +22,7 @@ namespace Baiye.SelectiveMembrane
             string root = "STRINGS.BUILDINGS.PREFABS." + id.ToUpperInvariant();
             Strings.Add(root + ".NAME", name);
             Strings.Add(root + ".DESC", Text("精密复合分子筛膜持续隔离气液，选择性输运指定介质。", "A precision composite membrane that maintains isolation while selectively transferring allowed media."));
-            Strings.Add(root + ".EFFECT", Text("默认白名单为空。被动缓慢平衡；主动按实际供电比例定向输运。相邻分子筛组成供电网络。", "Starts with an empty allowlist. Passive equalization or powered directional transfer. Adjacent membranes share a power budget."));
+            Strings.Add(root + ".EFFECT", Text("选择允许或拦截的气体和液体。无需供电，默认双向自然流动。未选择时封闭。", "Allow or block selected gases and liquids. No power needed. Bidirectional by default. Sealed when empty."));
         }
     }
     [HarmonyPatch(typeof(Db), nameof(Db.Initialize))]
@@ -52,7 +52,7 @@ namespace Baiye.SelectiveMembrane
             def.UseStructureTemperature = false; def.TileLayer = ObjectLayer.FoundationTile;
             def.PermittedRotations = PermittedRotations.R90;
             def.SceneLayer = Grid.SceneLayer.TileMain; def.ForegroundLayer = Grid.SceneLayer.InteriorWall;
-            def.AudioCategory = "Metal"; def.RequiresPowerInput = false; // Custom native circuit consumers, one per occupied cell.
+            def.AudioCategory = "Metal"; def.RequiresPowerInput = false;
             // Our KAnim handles art adjacency. Keep native solid ownership but
             // never enlist the vanilla solid-tile atlas or its connector group.
             def.isKAnimTile = false;

@@ -38,14 +38,19 @@ namespace Baiye.SelectiveMembrane.Core
                 result = ((result & 1) << 2) | ((result & 2) << 2) | ((result & 4) >> 1) | ((result & 8) >> 3);
             return result;
         }
-        public static VisualSignal Signal(BuildingState state, bool demand, bool paid, double deliveredRate)
+        public static VisualSignal Signal(BuildingState state, double deliveredRate)
         {
             if (state.Demolishing || state.Pending != null) return VisualSignal.Draining;
             if (state.Paused) return VisualSignal.Paused;
             if (state.Applied.Allowed.Count == 0) return VisualSignal.Off;
-            if (state.Applied.Active && demand && !paid) return VisualSignal.Waiting;
             return deliveredRate > 0 ? VisualSignal.Working : VisualSignal.Idle;
         }
+        public static int DrainSegments(BuildingState state, double stored, double capacity)
+        {
+            if ((!state.Demolishing && state.Pending == null) || double.IsNaN(stored) || double.IsInfinity(stored) || double.IsNaN(capacity) || double.IsInfinity(capacity) || stored <= 0 || capacity <= 0) return 0;
+            return Math.Max(1, Math.Min(3, (int)Math.Ceiling(Math.Min(1, stored / capacity) * 3)));
+        }
+        public static bool ShowPauseBadge(bool paused, bool draining) => paused && !draining;
         public static string DoorClip(bool passage, bool transition) => transition
             ? (passage ? "opening" : "closing") : (passage ? "open" : "closed");
     }

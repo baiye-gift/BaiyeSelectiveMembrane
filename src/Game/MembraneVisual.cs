@@ -13,6 +13,7 @@ namespace Baiye.SelectiveMembrane
         MembraneBuilding membrane;
         MembraneDoor door;
         KBatchedAnimController controller;
+        KSelectable selectable;
         int[] cells;
         int mask = -1, upperMask = -1;
         bool spawned, passage;
@@ -24,6 +25,7 @@ namespace Baiye.SelectiveMembrane
             membrane = GetComponent<MembraneBuilding>();
             door = GetComponent<MembraneDoor>();
             controller = GetComponent<KBatchedAnimController>();
+            selectable = GetComponent<KSelectable>();
             cells = GetComponent<Building>().PlacementCells;
             spawned = true;
             foreach (int cell in cells) Nodes[cell] = this;
@@ -90,8 +92,7 @@ namespace Baiye.SelectiveMembrane
         void RefreshIndicators()
         {
             if (!spawned || !membrane.Ready) return;
-            var signal = VisualPolicy.Signal(membrane.State, membrane.Network?.Demand > 0,
-                membrane.Network?.Fraction > 0, membrane.RecentRate);
+            var signal = VisualPolicy.Signal(membrane.State, membrane.RecentRate);
             Color tint;
             switch (signal)
             {
@@ -99,17 +100,30 @@ namespace Baiye.SelectiveMembrane
                 case VisualSignal.Paused:
                 case VisualSignal.Draining: tint = new Color(1, .65f, .3f, 1); break;
                 case VisualSignal.Waiting: tint = new Color(.7f, .5f, .34f, 1); break;
-                case VisualSignal.Working: tint = new Color(.85f + .1f * Mathf.Sin(pulse), 1, 1, 1); break;
-                default: tint = new Color(.65f, .8f, .85f, 1); break;
+                case VisualSignal.Working: tint = new Color(.38f + .12f * Mathf.Sin(pulse), 1, .76f, 1); break;
+                default: tint = new Color(.56f, .76f, 1f, 1); break;
             }
-            controller.SetSymbolTint("status", tint);
-            bool active = signal == VisualSignal.Working && membrane.State.Applied.Active;
+            bool draining = membrane.State.Pending != null || membrane.State.Demolishing;
+            bool paused = membrane.State.Paused;
+            controller.SetSymbolTint("status", new Color(tint.r, tint.g, tint.b, paused || draining ? 0 : 1));
+            // Draining is the primary visual state; the panel text still names
+            // pause explicitly when both apply, while badges never overlap.
+            controller.SetSymbolTint("state_pause", new Color(1, 1, 1, VisualPolicy.ShowPauseBadge(paused, draining) ? 1 : 0));
+            double stored = 0, capacity = 0;
+            foreach (var unit in membrane.Units) { stored += unit.Occupied; capacity += unit.Capacity; }
+            int drainSegments = VisualPolicy.DrainSegments(membrane.State, stored, capacity);
+            for (int i = 0; i <= 3; i++) controller.SetSymbolTint("state_drain_" + i, new Color(1, 1, 1, draining && i == drainSegments ? 1 : 0));
+            bool active = membrane.State.Applied.Direction != 0 && !draining;
+            bool flowing = active && !paused && membrane.DeliveredRecently;
+            bool outline = active && selectable != null && selectable.IsSelected && !flowing;
             int worldDirection = membrane.Vertical ? 8 : 2;
             if (membrane.State.Applied.Direction < 0) worldDirection = membrane.Vertical ? 4 : 1;
             int turns = (int)(GetComponent<Rotatable>()?.GetOrientation() ?? Orientation.Neutral);
             bool forward = (VisualPolicy.LocalMask(worldDirection, turns) & (2 | 8)) != 0;
-            controller.SetSymbolTint("flow_forward", new Color(1, 1, 1, active && forward ? .7f : 0));
-            controller.SetSymbolTint("flow_reverse", new Color(1, 1, 1, active && !forward ? .7f : 0));
+            controller.SetSymbolTint("flow_forward", new Color(1, 1, 1, flowing && forward ? .95f : 0));
+            controller.SetSymbolTint("flow_reverse", new Color(1, 1, 1, flowing && !forward ? .95f : 0));
+            controller.SetSymbolTint("flow_hollow_forward", new Color(1, 1, 1, outline && forward ? .85f : 0));
+            controller.SetSymbolTint("flow_hollow_reverse", new Color(1, 1, 1, outline && !forward ? .85f : 0));
         }
 
         public void Sim200ms(float dt)

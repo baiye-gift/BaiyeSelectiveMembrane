@@ -42,7 +42,7 @@ namespace Baiye.SelectiveMembrane
             }
             stock.RemoveAll(item => item.Ledger.Empty);
         }
-        protected override void OnCleanUp() { Instance = null; MembraneNetworks.Reset(); base.OnCleanUp(); }
+        protected override void OnCleanUp() { Instance = null; NativeTransfer.Reset(); MembraneVisual.Reset(); base.OnCleanUp(); }
     }
     [HarmonyPatch(typeof(SaveGame), "OnPrefabInit")]
     internal static class MembraneRecoveryRegistration { static void Postfix(SaveGame __instance) => __instance.gameObject.AddOrGet<MembraneRecovery>(); }

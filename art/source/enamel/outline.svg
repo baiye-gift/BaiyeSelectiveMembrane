@@ -1,0 +1,2 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="32" viewBox="0 0 40 32" stroke-linejoin="round" stroke-linecap="round">
+ <defs><linearGradient id="mesh" x2="0" y2="1"><stop stop-color="#24515f"/><stop offset=".45" stop-color="#48a6a3"/><stop offset="1" stop-color="#236671"/></linearGradient></defs><path d="M4 3L36 16L4 29L10 16Z" fill="#263c49" stroke="#322d3b" stroke-width="5"/><path d="M6 5L33 16L6 27L12 16Z" fill="none" stroke="#e6ffed" stroke-width="3"/></svg>
