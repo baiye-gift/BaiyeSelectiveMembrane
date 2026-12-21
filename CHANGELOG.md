@@ -1,5 +1,12 @@
 # 开发变更
 
+## 0.2.2 · 数值显示优化
+
+筛分速率自动切换 kg/s、g/s 和 mg/s，低流量时保留有效读数。
+本次仅更改显示，原有生产、消耗和结算规则保持不变。
+涉及 BaiyeUnits.cs、MembraneBuilding.cs。
+编译通过，53 项逻辑回归、25 项原生托管检查、3766 项素材断言通过。游戏内布局待实机确认。
+
 ## 0.2.1 · 2026-12-13
 
 - tools/enamel.cjs、tools/build-anims.py、art/source/enamel、SCML、anim/assets 与图标换用自绘搪瓷框、蜂窝网、联排导轨和伸缩警示门闩。放置动画排除运行状态覆盖层。

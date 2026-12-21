@@ -135,7 +135,7 @@ namespace Baiye.SelectiveMembrane
             if (Units.Any(u => u.InFlight)) return MembraneStrings.Text("正在筛分", "Filtering");
             for (int i = 0; i < Units.Length; i++)
                 if (Plan(i, .2).HasWork) return RecentRate > 0
-                    ? MembraneStrings.Text($"正在筛分 · {RecentRate:F3} kg/s", $"Filtering · {RecentRate:F3} kg/s")
+                    ? MembraneStrings.Text($"正在筛分 · {BaiyeUnits.Rate(RecentRate)}", $"Filtering · {BaiyeUnits.Rate(RecentRate)}")
                     : MembraneStrings.Text("正在筛分", "Filtering");
             var reasons = new List<string>();
             for (int i = 0; i < Units.Length; i++)
