@@ -28,3 +28,7 @@
 ## 验证
 
 源码目录下运行 `dotnet run --project tests/Regression -c Release`、`tools/build-package.ps1` 和 `dotnet run --project tests/Native -c Release`。构建需要游戏 Managed 程序集及带 Pillow 的 Python。包内 PLAYTEST.md 列出实机步骤。尚未在 Unity 中验收。
+
+## 许可
+
+白楪（baiye-gift）的原创内容采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE) 源码可用许可。再分发和衍生作品须保留第 2 条对 Anthropic 等主体的授权限制。游戏资源及第三方内容沿用各自的许可条款。
